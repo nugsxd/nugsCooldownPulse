@@ -250,7 +250,9 @@ events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("ACTIONBAR_SLOT_CHANGED")
 events:RegisterEvent("ACTIONBAR_PAGE_CHANGED")
 events:RegisterEvent("UPDATE_BONUS_ACTIONBAR")
-events:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+-- Yours only: plainly registered, this fires for every party member, arena
+-- opponent and nameplate too, and each one restarted the frame walk.
+events:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
 events:SetScript("OnEvent", function(_, event)
     -- Nothing is scanned unless the feature is on. Same reasoning as in BuildWatch:
     -- this is not a cost to pay on behalf of a switch nobody has flipped.

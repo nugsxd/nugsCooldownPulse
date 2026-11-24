@@ -1567,7 +1567,9 @@ events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
 events:RegisterEvent("SPELLS_CHANGED")
-events:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
+-- Yours only: plainly registered, this fires for every party member, arena
+-- opponent and nameplate too.
+events:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
 events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
 if C_EventUtils and C_EventUtils.IsEventValid then
     for _, name in ipairs({ "TRAIT_CONFIG_UPDATED", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" }) do

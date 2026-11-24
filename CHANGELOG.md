@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.1
+
+- **Other players' spec changes are ignored now.** The game announces a spec change
+  for every unit it knows about: party and raid members, arena opponents,
+  nameplates, your target. The cooldown watch already ignored all but yours, but
+  the action-bar glow treated each one as your own swap and rescanned every action
+  button. In a solo shuffle that is a dozen or so rescans a round. Only your own spec
+  change counts now.
+
 ## 0.24.0
 
 - **Runs on WoW Forever.** The addon now declares both 12.1.5 and 1.60.1, so one build
