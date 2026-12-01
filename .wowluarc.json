@@ -20,7 +20,8 @@
       "nugsBossMapDB", "nugsBossMapCharDB", "nugsBossMapToggle", "nugsBossMapEdit",
       "nugsSuiteDB", "nugsSuiteRegistry",
       "CooldownPulseDB", "CooldownPulseCharDB",
-      "RaidReadyDB"
+      "RaidReadyDB",
+      "nugsCraftListDB", "nugsCraftListCharDB"
     ]
   },
   "diagnostics": {
