@@ -178,7 +178,7 @@ local function HeaderBar(f, titleText, tailText)
 end
 
 -- Checkbox: a small square that fills with the accent colour when on.
-local function Check(parent, text, getter, setter)
+local function Check(parent, text, getter, setter, tooltip)
     local b = CreateFrame("Button", nil, parent)
     b:SetHeight(ROW_H)
 
@@ -202,8 +202,19 @@ local function Check(parent, text, getter, setter)
         setter(not getter())
         if CDP.RefreshOptions then CDP.RefreshOptions() end
     end)
-    b:SetScript("OnEnter", function() fs:SetTextColor(1, 1, 1) end)
-    b:SetScript("OnLeave", function() fs:SetTextColor(unpack(C.text)) end)
+    b:SetScript("OnEnter", function(self)
+        fs:SetTextColor(1, 1, 1)
+        if tooltip then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine(text)
+            GameTooltip:AddLine(tooltip, 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end
+    end)
+    b:SetScript("OnLeave", function()
+        fs:SetTextColor(unpack(C.text))
+        if tooltip then GameTooltip:Hide() end
+    end)
 
     b.Refresh = function() fill:SetShown(getter() and true or false) end
     widgets[#widgets + 1] = b
@@ -1738,6 +1749,16 @@ local function BuildWindow()
     place(Check(left, "Only while in combat",
         function() return db.onlyInCombat end,
         function(v) db.onlyInCombat = v end), ROW_H)
+    -- No pulse, glow or cue at all while these hold - nothing is saved up for later.
+    for _, opt in ipairs(CDP.HIDE_OPTIONS) do
+        place(Check(left, opt.label,
+            function() return (CDP.db.hideWhen or {})[opt.key] end,
+            function(v)
+                CDP.db.hideWhen = CDP.db.hideWhen or {}
+                CDP.db.hideWhen[opt.key] = v and true or false
+                if CDP.RecheckHide then CDP.RecheckHide() end
+            end, opt.tip), ROW_H)
+    end
     place(Check(left, "Include general/racial/profession",
         function() return db.includeGeneral end,
         function(v) db.includeGeneral = v; CDP.RebuildCatalog(); RefreshList() end), ROW_H)

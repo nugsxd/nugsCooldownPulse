@@ -485,6 +485,16 @@ function Pulse:Advance(ic, elapsed)
     end
 end
 
+-- "Hide while flying" taking effect: clear what is on screen and what is waiting.
+-- New pulses are already held back in CanFire; this is for the ones that were mid-
+-- animation at the moment you took off. Not while the anchor is unlocked - those
+-- are the test icons you are placing, and placing wins.
+function Pulse:DropAll()
+    if not (CDP.db and CDP.db.locked) then return end
+    for i = #queue, 1, -1 do queue[i] = nil end
+    for i = #active, 1, -1 do FinishIcon(active[i]) end
+end
+
 --------------------------------------------------------------------------------
 -- Test
 --------------------------------------------------------------------------------

@@ -410,8 +410,20 @@ end
 --------------------------------------------------------------------------------
 -- Saved variables
 --------------------------------------------------------------------------------
+-- Copied rather than shared, so nothing that writes to the defaults can reach the
+-- table nugsHide.lua hands every caller. Guarded so Core.lua still loads on its own
+-- (the custom-sounds test does exactly that); in game the .toc loads nugsHide first.
+local function HideDefaults()
+    local out = {}
+    for k, v in pairs(CDP.HIDE_DEFAULTS or {}) do out[k] = v end
+    return out
+end
+
 CDP.defaults = {
     enabled       = true,
+    -- No pulse, glow or cue while flying, in a vehicle or in a pet battle. Held at
+    -- CanFire, so nothing is saved up to fire on landing. nugsHide.lua reads states.
+    hideWhen      = HideDefaults(),
     size          = 72,      -- icon size in pixels
     alpha         = 1.0,     -- peak alpha
     popScale      = 1.6,     -- icon starts this much larger and shrinks in
@@ -1003,8 +1015,12 @@ local function CanFire()
     end
     local quiet    = GetTime() < (CDP.quietUntil or 0)
     local combatOK = (not db.onlyInCombat) or InCombatLockdown()
-    CDP.holdReason = (quiet and "quiet window") or ((not combatOK) and "out of combat") or nil
-    return (not quiet) and combatOK
+    -- Flying, a vehicle, a pet battle. Held here rather than hidden later, so the
+    -- ability is simply not announced: nothing queues up to go off on landing.
+    local hidden   = CDP.HideReason(db.hideWhen)
+    CDP.holdReason = (quiet and "quiet window") or ((not combatOK) and "out of combat")
+                     or (hidden and ("hidden while " .. hidden)) or nil
+    return (not quiet) and combatOK and not hidden
 end
 
 function CDP.FireEntry(entry, why)
@@ -1590,6 +1606,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         CDP.Profile:Attach()
         CDP.RebuildCatalog()
         CDP.Quiet(3.0)
+        -- Reads the db through a function every time: a profile load replaces the
+        -- settings' contents, and a captured table would go on answering for the old.
+        -- Taking off mid-pulse drops what is on screen; new ones are held in CanFire.
+        CDP.WatchHide(function() return CDP.db and CDP.db.hideWhen end, function(hidden)
+            if hidden then CDP.Pulse:DropAll() end
+        end)
 
     elseif event == "PLAYER_ENTERING_WORLD" then
         -- Cooldowns read as unreliable garbage across a loading screen.

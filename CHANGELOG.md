@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.25.0
+
+- **No pulses while you fly, sit in a vehicle or fight a pet battle.** Three new
+  switches under Behaviour, all on to start with. While one applies, a cooldown
+  coming back makes no icon, no button glow and no sound. Nothing is saved up for
+  later either: landing does not set off everything that came back on the way.
+  A pulse already on screen when you take off goes away at once.
+- Unlocking the anchor to move it still shows the test icons while flying.
+
 ## 0.24.2
 
 - **Updated for patch 12.1.7.** No behaviour changes — this marks the addon as current
