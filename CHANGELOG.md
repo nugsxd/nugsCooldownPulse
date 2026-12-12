@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.1
+
+- Fixed the Enable all / Disable all / Back to auto buttons sitting on top of the
+  first row of the ability list, and the Sounds tab's hint line sitting on top of
+  its list.
+
 ## 0.25.0
 
 - **No pulses while you fly, sit in a vehicle or fight a pet battle.** Three new

@@ -2036,11 +2036,26 @@ local function BuildWindow()
         local hasHeader = glow or sounds
         local searchY   = hasHeader and -134 or -78
         local noteY     = searchY - 26
-        local listY     = perOff and (noteY - 30) or (searchY - 28)
+        -- The Abilities face has the Enable/Disable/Back-to-auto row under the search
+        -- box, and the list starts BELOW it. Leaving that row out of this sum is how
+        -- the list came to start on top of the buttons (0.21.4 - 0.25.0).
+        local buttonsY  = searchY - 28
+        local listY
+        if abilities then
+            listY = buttonsY - 26
+        elseif perOff or sounds then
+            -- The note (per-ability mode off) or the Sounds hint occupies noteY.
+            listY = noteY - 30
+        else
+            listY = searchY - 28
+        end
 
         searchBox:ClearAllPoints()
         searchBox:SetPoint("TOPLEFT", rightX, searchY)
         searchBox:SetPoint("TOPRIGHT", -12, searchY)
+
+        allBtn:ClearAllPoints()
+        allBtn:SetPoint("TOPLEFT", rightX, buttonsY)
 
         soundNote:ClearAllPoints()
         soundNote:SetPoint("TOPLEFT", rightX, noteY)
