@@ -772,6 +772,11 @@ local function CoreLineNames()
     return names
 end
 
+-- Forever's spellbook has a tab per talent tree, and a priest with most points in Holy
+-- still presses Shadow's buttons. Every tab but General is the class's own there.
+local FOREVER = (GetBuildInfo and select(4, GetBuildInfo()) or 100000) < 100000
+local GENERAL_LINE = Enum and Enum.SpellBookSkillLineIndex and Enum.SpellBookSkillLineIndex.General or 1
+
 local function ScanSpellbook(list, seen)
     if not (C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines) then return end
     local coreNames = CoreLineNames()
@@ -782,12 +787,14 @@ local function ScanSpellbook(list, seen)
         local usable = line and not line.shouldHide and (not line.offSpecID or line.offSpecID == 0)
         -- Racials, professions, mounts and the rest of the General tab are noise in
         -- the picker, so they are left out of the catalog entirely unless asked for.
-        if usable and not (coreNames[line.name or ""] or CDP.db.includeGeneral) then
+        local isCore = usable and (coreNames[line.name or ""]
+                                   or (FOREVER and lineIndex ~= GENERAL_LINE)) or false
+        if usable and not (isCore or CDP.db.includeGeneral) then
             usable = false
         end
         if usable then
             local group  = line.name or "Spells"
-            local core   = coreNames[group] and true or false
+            local core   = isCore and true or false
             local offset = line.itemIndexOffset or 0
             local count  = line.numSpellBookItems or 0
             for i = offset + 1, offset + count do

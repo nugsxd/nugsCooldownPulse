@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.26.2
+
+- **WoW Forever: abilities from all three of your talent trees are listed,** whichever one
+  has the most points in it.
+
 ## 0.26.1
 
 - The sound you pick is the sound you get.
