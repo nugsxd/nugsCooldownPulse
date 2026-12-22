@@ -11,11 +11,37 @@ const fs = require('fs');
 const path = require('path');
 
 // Deliberate global writes an addon is allowed to make.
-const ALLOWED = /^(SLASH_|SlashCmdList$|BINDING_|StaticPopupDialogs$|nugs\w*DB$|nugs\w*CharDB$)/;
+// CooldownPulseDB and RaidReadyDB are declared SavedVariables too - they were named
+// before the family took the nugs prefix, and the addons were renamed while their
+// saved variables were not, because renaming those would throw away everyone's
+// settings.
+const ALLOWED = /^(SLASH_|SlashCmdList$|BINDING_|StaticPopupDialogs$|nugs\w*DB$|nugs\w*CharDB$|CooldownPulse\w*DB$|RaidReady\w*DB$)/;
+
+// A keybinding's body runs in the global environment, so the function it calls HAS to
+// be a global - that is not a leak, it is the only way a binding can work. Rather than
+// allow a naming pattern (which would also wave through a real typo that happened to
+// look like one), a global function is allowed exactly when the addon's own
+// Bindings.xml calls it by name. Read once per addon folder.
+const bindingCache = new Map();
+function bindingGlobals(file) {
+  const dir = path.dirname(file);
+  if (bindingCache.has(dir)) return bindingCache.get(dir);
+  const names = new Set();
+  const xml = path.join(dir, 'Bindings.xml');
+  if (fs.existsSync(xml)) {
+    const text = fs.readFileSync(xml, 'utf8');
+    for (const body of text.matchAll(/<Binding\b[^>]*>([\s\S]*?)<\/Binding>/g)) {
+      for (const call of body[1].matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) names.add(call[1]);
+    }
+  }
+  bindingCache.set(dir, names);
+  return names;
+}
 
 for (const file of process.argv.slice(2)) {
   const src = fs.readFileSync(file, 'utf8');
   const ast = luaparse.parse(src, { luaVersion: '5.1', locations: true, comments: false });
+  const bound = bindingGlobals(file);
 
   // Every name declared local ANYWHERE in the file, at any depth.
   const locals = new Set();
@@ -47,7 +73,7 @@ for (const file of process.argv.slice(2)) {
     // `function Foo()` with no dot/colon is also a global write.
     if (n.type === 'FunctionDeclaration' && !n.isLocal && n.identifier &&
         n.identifier.type === 'Identifier' && !locals.has(n.identifier.name) &&
-        !ALLOWED.test(n.identifier.name))
+        !ALLOWED.test(n.identifier.name) && !bound.has(n.identifier.name))
       hits.push({ name: n.identifier.name + '()', line: n.loc.start.line });
     for (const k of Object.keys(n)) if (k !== 'loc') walk(n[k]);
   })(ast.body);

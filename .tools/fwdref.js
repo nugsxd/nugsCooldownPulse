@@ -41,13 +41,37 @@ let bad = 0;
 
 for (const file of process.argv.slice(2)) {
   const src = fs.readFileSync(file, 'utf8');
-  const ast = luaparse.parse(src, { luaVersion: '5.1', locations: true, comments: false });
+  const ast = luaparse.parse(src, { luaVersion: '5.1', locations: true, ranges: true, comments: false });
   const hits = [];
 
-  function scanBlock(stmts, outerInScope, outerPending) {
+  // The third shape of the same bug: the local exists, and is declared ABOVE the
+  // use, but inside a block that has already closed. nugsCombatText/Display.lua had
+  //
+  //     if style == "pop" then ... else local ease = 1 - (1 - k) ^ 3 ... end
+  //     if e.burst:IsShown() then e.burst:SetAlpha(0.85 * (1 - ease)) end
+  //
+  // and `ease` in the second block is the nil global, so every crit with a burst
+  // threw. The previous two versions of this checker only knew about declarations
+  // still to come, so a declaration that had come AND gone was invisible - the
+  // read looked like any other global. `expired` carries the locals of every
+  // statement block that has closed so far within the same function, plus the
+  // loop variables of finished for-loops, which is the same mistake.
+  //
+  // Function bodies are deliberately not fed back out: a local inside one
+  // function and a global of the same name read in another are two unrelated
+  // names far more often than they are this bug.
+  function scanBlock(stmts, outerInScope, outerPending, outerExpired) {
+    const expired = new Map(outerExpired || []);
     // Every name this block declares, and the line it becomes valid on.
     const declLine = new Map();
+    // Every name declared here at all, self-caches included, for `expired` once
+    // the block ends: `local x = x` inside an if is still gone after its `end`.
+    const declPos = new Map();
     for (const st of stmts) {
+      const names = st.type === 'LocalStatement' ? st.variables.map(v => v.name)
+        : (st.type === 'FunctionDeclaration' && st.isLocal && st.identifier) ? [st.identifier.name] : [];
+      for (const n of names)
+        if (!declPos.has(n)) declPos.set(n, { line: st.loc.start.line, pos: st.range[0] });
       if (st.type === 'LocalStatement') {
         for (let i = 0; i < st.variables.length; i++) {
           const v = st.variables[i];
@@ -89,7 +113,7 @@ for (const file of process.argv.slice(2)) {
         const inner = new Set(scope);
         for (const p of node.parameters || []) if (p.name) inner.add(p.name);
         if (node.identifier && !node.isLocal) expr(node.identifier, scope);
-        scanBlock(node.body, inner, pending);
+        scanBlock(node.body, inner, pending, expired);
         return;
       }
 
@@ -97,8 +121,20 @@ for (const file of process.argv.slice(2)) {
         if (node.condition) expr(node.condition, scope);
         for (const k of ['start', 'end', 'step', 'iterators']) if (node[k]) expr(node[k], scope);
         const inner = new Set(scope);
-        for (const v of node.variables || []) if (v.name) inner.add(v.name);
-        scanBlock(node.body, inner, pending);
+        const loopVars = new Map();
+        // A numeric for keeps its one name in `variable`, a generic for keeps its
+        // list in `variables`. Reading only the plural left every `for i = 1, n`
+        // counter out of scope inside its own loop - harmless while nothing looked
+        // for out-of-scope names, and sixty false hits the moment something did.
+        const vars = node.variables || (node.variable ? [node.variable] : []);
+        for (const v of vars) if (v.name) {
+          inner.add(v.name);
+          loopVars.set(v.name, { line: node.loc.start.line, pos: node.range[0] });
+        }
+        const closed = scanBlock(node.body, inner, pending, expired);
+        // That block is over: everything it declared is now out of scope here.
+        for (const [name, d] of [...loopVars, ...closed])
+          if (!expired.has(name)) expired.set(name, d);
         return;
       }
 
@@ -109,6 +145,14 @@ for (const file of process.argv.slice(2)) {
         if (!scope.has(node.name) && decl !== undefined
             && node.loc.start.line < decl) {
           hits.push({ name: node.name, used: node.loc.start.line, decl });
+          return;
+        }
+        // Declared above, but in a block that has already ended. Compared by
+        // character position, not line: `if k then local x = 1 else print(x) end`
+        // is the whole bug on one line.
+        const gone = expired.get(node.name);
+        if (!scope.has(node.name) && gone !== undefined && node.range[0] > gone.pos) {
+          hits.push({ name: node.name, used: node.loc.start.line, decl: gone.line, closed: true });
         }
         return;
       }
@@ -130,9 +174,18 @@ for (const file of process.argv.slice(2)) {
         expr(st, inScope);
       }
     }
+
+    // Handed back to the enclosing block, which outlives this one: what was
+    // declared here, and what had already expired inside here, are both out of
+    // scope there.
+    const closed = new Map();
+    for (const [name, d] of declPos) closed.set(name, d);
+    for (const [name, d] of expired)
+      if (!(outerExpired && outerExpired.has(name)) && !closed.has(name)) closed.set(name, d);
+    return closed;
   }
 
-  scanBlock(ast.body, new Set(), new Map());
+  scanBlock(ast.body, new Set(), new Map(), new Map());
 
   const seen = new Set();
   const uniq = hits.filter(h => {
@@ -145,7 +198,9 @@ for (const file of process.argv.slice(2)) {
   if (uniq.length) {
     bad++;
     console.log(file);
-    for (const h of uniq) console.log(`   ${h.name}  used line ${h.used}, declared line ${h.decl}`);
+    for (const h of uniq) console.log(h.closed
+      ? `   ${h.name}  used line ${h.used}, but its local (line ${h.decl}) ended with the block it was declared in`
+      : `   ${h.name}  used line ${h.used}, declared line ${h.decl}`);
   } else {
     console.log(`${file}  clean`);
   }
