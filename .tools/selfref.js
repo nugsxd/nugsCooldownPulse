@@ -54,6 +54,43 @@ function scan(file) {
     //
     // `shadowed` carries names re-bound by an inner function's parameters, which are
     // also not the outer local.
+    // A block of statements, walked IN ORDER so that a local declared partway down
+    // shadows the outer name from that point on and not before.
+    //
+    // Without this, an inner `local ok, err = pcall(...)` inside a closure that
+    // happens to sit within an outer `local ok = ...` was reported as the outer one
+    // being referenced from a closure. It is not - it is a different variable with
+    // the same name, which is ordinary Lua and extremely common for `ok`. The
+    // checker was refusing a release over correct code, and a check that cries wolf
+    // is one people learn to route around.
+    //
+    // Order matters: a name used BEFORE the inner declaration really does bind to the
+    // outer one, so the shadow starts at the declaration rather than covering the
+    // whole block.
+    const walkBlock = (statements, declared, shadowed, inClosure, fn) => {
+        if (!Array.isArray(statements)) {
+            walkVars(statements, declared, shadowed, inClosure, fn);
+            return;
+        }
+        let current = shadowed;
+        for (const stmt of statements) {
+            if (stmt && stmt.type === 'LocalStatement') {
+                // The initialiser is evaluated before the names are in scope.
+                walkVars(stmt.init, declared, current, inClosure, fn);
+                current = new Set(current);
+                for (const v of stmt.variables || []) if (v.name) current.add(v.name);
+                continue;
+            }
+            // `local function f` IS in scope inside its own body, unlike `local f = function`.
+            if (stmt && stmt.type === 'FunctionDeclaration' && stmt.isLocal
+                && stmt.identifier && stmt.identifier.name) {
+                current = new Set(current);
+                current.add(stmt.identifier.name);
+            }
+            walkVars(stmt, declared, current, inClosure, fn);
+        }
+    };
+
     const walkVars = (node, declared, shadowed, inClosure, fn) => {
         if (!node || typeof node !== 'object') return;
         if (Array.isArray(node)) {
@@ -72,7 +109,19 @@ function scan(file) {
         if (node.type === 'FunctionDeclaration') {
             const inner = new Set(shadowed);
             for (const p of node.parameters || []) if (p.name) inner.add(p.name);
-            walkVars(node.body, declared, inner, true, fn);           // now inside a closure
+            walkBlock(node.body, declared, inner, true, fn);          // now inside a closure
+            return;
+        }
+        // Loop variables are locals too, and shadow for the length of the body.
+        if (node.type === 'ForNumericStatement' || node.type === 'ForGenericStatement') {
+            const inner = new Set(shadowed);
+            for (const v of (node.variables || [node.variable])) {
+                if (v && v.name) inner.add(v.name);
+            }
+            for (const key of ['start', 'end', 'step', 'iterators']) {
+                if (node[key]) walkVars(node[key], declared, shadowed, inClosure, fn);
+            }
+            walkBlock(node.body, declared, inner, inClosure, fn);
             return;
         }
         if (node.type === 'Identifier') {
@@ -111,9 +160,13 @@ function scan(file) {
 let files = process.argv.slice(2).filter(a => !a.startsWith('--'));
 if (process.argv.includes('--all')) {
     files = [];
-    for (const a of ['nugsSuite', 'nugsRaidReady', 'nugsCastBars', 'nugsComboBar',
-                     'nugsCooldownPulse', 'nugsAuras', 'nugsDeathNote']) {
-        const dir = path.join('D:/Claude', a);
+    // "--all" means nugs-payload's ADDONS, the list the release gate itself builds from.
+    // This file used to keep its own copy, and it stopped at seven while the family grew
+    // to thirteen. The release gate happened to pass file lists here rather than --all,
+    // so only a hand run was short-changed - but a hand run is exactly when you would
+    // trust a clean result. One list, so the two ways of running this cannot disagree.
+    for (const a of require('../../../nugs-payload').ADDONS) {
+        const dir = path.join(require('path').resolve(__dirname, '../../..').replace(/\\/g, '/'), a);
         if (!fs.existsSync(dir)) continue;
         for (const f of fs.readdirSync(dir).filter(x => x.endsWith('.lua')))
             files.push(path.join(dir, f));
@@ -125,7 +178,7 @@ let total = 0;
 for (const f of files) {
     const hits = scan(f);
     if (!hits.length) continue;
-    console.log(f.replace(/\\/g, '/').replace('D:/Claude/', ''));
+    console.log(f.replace(/\\/g, '/').replace((require('path').resolve(__dirname, '../../..').replace(/\\/g, '/') + '/'), ''));
     for (const h of hits) {
         total++;
         console.log('   line ' + String(h.line).padEnd(6) + h.name + '  -  ' + h.detail);
