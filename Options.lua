@@ -58,6 +58,21 @@ local function SafePropagate(frame, value)
     frame:SetPropagateKeyboardInput(value)
 end
 
+-- Listen for Escape, but never at the price of the keyboard. A frame that listens
+-- without passing keys on swallows all of them, and passing them on cannot be switched
+-- on in combat - so one first built mid-fight stays deaf until it is next opened.
+local function ListenForKeys(frame)
+    local function listen()
+        if frame.nugsListening or InCombatLockdown() then return end
+        frame.nugsListening = true
+        frame:SetPropagateKeyboardInput(true)
+        frame:EnableKeyboard(true)
+    end
+    frame:EnableKeyboard(false)
+    frame:HookScript("OnShow", listen)
+    listen()
+end
+
 local function Backdrop(frame, color, borderAlpha)
     local bg = frame:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
@@ -489,8 +504,7 @@ local function AttachPopupBehaviour(popup, closeOnOutside)
     -- for every other key, so this never swallows movement or typing; it is turned off
     -- only for the Escape that is actually being handled, which is what stops the same
     -- press also reaching CloseSpecialWindows and shutting the window.
-    popup:EnableKeyboard(true)
-    SafePropagate(popup, true)
+    ListenForKeys(popup)
     popup:SetScript("OnKeyDown", function(self, key)
         if key == "ESCAPE" and not InCombatLockdown() then
             SafePropagate(self, false)
@@ -528,6 +542,9 @@ local function AttachPopupBehaviour(popup, closeOnOutside)
         SafePropagate(self, true)
         if catcher then catcher:Hide() end
     end)
+    -- Frames are born shown, so without this the first opening is not a change and
+    -- nothing above runs for it.
+    popup:Hide()
     return popup
 end
 
@@ -926,7 +943,7 @@ local function ToggleGlowPicker(anchorTo, includeNone, onPick)
         row:SetScript("OnClick", function()
             -- Copied, never referenced: handing the preset table itself to saved
             -- variables would mean a later edit rewrote the preset everywhere.
-            onPick(entry.none and nil or { unpack(entry.c) })
+            if entry.none then onPick(nil) else onPick({ unpack(entry.c) }) end
             glowPopup:Hide()
         end)
         row:Show()
@@ -1167,7 +1184,7 @@ local function RefreshPriority()
             row.up = Button(row, "^", 20, 18, function()
                 if CDP.MovePriority(row.key, -1) then RefreshPriority() end
             end)
-            row.up:SetPoint("RIGHT", row.down, "LEFT", 3, 0)
+            row.up:SetPoint("RIGHT", row.down, "LEFT", -3, 0)
 
             row.name:SetPoint("RIGHT", row.up, "LEFT", -6, 0)
             priorityRows[index] = row
@@ -1349,8 +1366,8 @@ local function AcquireRow(index, parent)
 
     row:SetScript("OnClick", function(self)
         if not self.entry then return end
-        -- In the Sounds pane the row is not a checkbox; the buttons on it do the work.
-        if paneMode == "sounds" then return end
+        -- Only a checkbox on the Abilities pane; on the others the buttons do the work.
+        if paneMode ~= "abilities" then return end
         CDP.SetEnabled(self.entry, not CDP.IsEnabled(self.entry))
         if CDP.RefreshOptions then CDP.RefreshOptions() end
     end)
@@ -1486,6 +1503,11 @@ local function RefreshList()
                 row.name:SetTextColor(on and 0.95 or 0.55, on and 0.95 or 0.55, on and 0.95 or 0.55)
                 if entry.kind == "item" then
                     row.cd:SetText("trinket")
+                elseif CDP.UnderMinimum(entry) then
+                    -- Ticked, timed, and still never going to pulse. Said here because
+                    -- the list is where people look when one does not show up.
+                    row.cd:SetText(string.format("|cffff9933%ds, under min|r",
+                        math.floor(CDP.TrustedLength(entry) + 0.5)))
                 elseif CDP.Length(entry) then
                     row.cd:SetText(string.format("%ds", math.floor(CDP.Length(entry) + 0.5)))
                 else
@@ -1981,7 +2003,7 @@ local function BuildWindow()
     -- list jump up and down. Said once, here, rather than leaving someone to assign a
     -- dozen cues and wonder why the game is silent.
     local soundNote = Label(f,
-        "|cffd8a13fPer-ability cues are off.|r Set |cff8cd2ffCue|r on the left to "
+        "|cffd8a13fPer-ability cues are off.|r Set |cff8cd2ffCue|r above to "
         .. "\"one per ability\" for these to be used.", "GameFontDisableSmall", C.faint)
     soundNote:SetPoint("TOPLEFT", rightX, -108)
     soundNote:SetPoint("RIGHT", f, "RIGHT", -12, 0)
@@ -2017,10 +2039,10 @@ local function BuildWindow()
             soundNote:SetText(glow
                 and ((not CDP.db.actionGlow)
                      and "|cffd8a13fAction bar glow is off.|r Switch it on under "
-                         .. "|cff8cd2ffAction bar glow|r on the left."
+                         .. "|cff8cd2ffAction bar glow|r above."
                      or  "|cffd8a13fOne colour for everything.|r Set "
-                         .. "|cff8cd2ffGlow|r on the left to \"per ability\" to use this list.")
-                or "|cffd8a13fPer-ability cues are off.|r Set |cff8cd2ffCue|r on the left to "
+                         .. "|cff8cd2ffGlow|r above to \"per ability\" to use this list.")
+                or "|cffd8a13fPer-ability cues are off.|r Set |cff8cd2ffCue|r above to "
                    .. "\"one per ability\" for these to be used.")
         end
         soundNote:SetShown(perOff)
@@ -2162,7 +2184,9 @@ local function BuildWindow()
         function(v) db.glowHold = v end, "%.1fs")
     glowLasts:SetPoint("TOPLEFT", glowSpill, "TOPRIGHT", 12, 0)
     glowLasts:SetWidth(125)
+    local showLasts = glowLasts.Refresh
     glowLasts.Refresh = function()
+        showLasts()
         -- Per-ability durations override this one, so it greys out with the colour.
         glowLasts:SetAlpha(db.glowMode == "per" and 0.4 or 1)
     end
@@ -2199,20 +2223,19 @@ local function BuildWindow()
     -- per-ability mode, for the same reason as the glow colour above.
     local soundBtn = Button(soundHeader, "", 280, 22, function(self)
         ToggleSoundPicker(f, self, false, function(key)
-            db.sound = key
-            CDP.PlayCue(key)
+            db.soundKey = key   -- the picker has already played it
             CDP.RefreshOptions()
         end)
     end)
     soundBtn:SetPoint("TOPLEFT", 0, HDR_ROW2 - HDR_TOP)
     soundBtn.Refresh = function()
-        soundBtn:SetLabel("Cue: " .. CDP.SoundByKey(db.sound).name)
+        soundBtn:SetLabel("Cue: " .. CDP.SoundByKey(db.soundKey).name)
         soundBtn:SetAlpha((db.soundEnabled and db.soundMode ~= "per") and 1 or 0.4)
     end
     widgets[#widgets + 1] = soundBtn
 
     local soundTestBtn = Button(soundHeader, "Play", 80, 22, function()
-        CDP.PlayCue(db.sound)
+        CDP.PlayCue(db.soundKey)
     end)
     soundTestBtn:SetPoint("TOPRIGHT", soundModeBtn, "TOPLEFT", -8, 0)
     widgets[#widgets + 1] = soundTestBtn
@@ -2346,8 +2369,7 @@ local function BuildMoveBar()
 
     -- Escape locks rather than just dismissing the bar. Hiding it while the anchor
     -- was still unlocked would leave the state with nothing on screen to end it.
-    f:EnableKeyboard(true)
-    SafePropagate(f, true)
+    ListenForKeys(f)
     f:SetScript("OnKeyDown", function(self, key)
         if key == "ESCAPE" and not InCombatLockdown() then
             SafePropagate(self, false)

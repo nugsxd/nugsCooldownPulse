@@ -78,10 +78,50 @@ local function Report(msg)
     end
 end
 
+--------------------------------------------------------------------------------
+-- PROTECTED FRAMES (a row of secure buttons: nugsConsumes)
+--
+-- In combat the client refuses StartMoving and StopMovingOrSizing on one, and reports
+-- it as ADDON_ACTION_BLOCKED - which a pcall does NOT keep quiet. A state driver hides
+-- such a row as combat starts, so the OnHide guard below was doing exactly that on
+-- every pull, with no drag anywhere near it.
+--
+-- So nothing here touches a protected frame in combat. A drag still running when a
+-- fight starts is ended on PLAYER_REGEN_DISABLED, which arrives just before the
+-- lockdown does; anything left over is ended on PLAYER_REGEN_ENABLED.
+--
+-- Asked each time, never cached: a frame becomes protected when a secure child is
+-- added to it, which is usually after this is installed.
+--------------------------------------------------------------------------------
+local function IsProtectedFrame(frame)
+    return frame.IsProtected ~= nil and frame:IsProtected() and true or false
+end
+
+local function Locked(frame)
+    return InCombatLockdown ~= nil and InCombatLockdown() and IsProtectedFrame(frame)
+end
+
+local installed = {}
+local watcher
+
+local function WatchCombat(frame)
+    installed[#installed + 1] = frame
+    if watcher or not CreateFrame then return end
+    watcher = CreateFrame("Frame")
+    watcher:RegisterEvent("PLAYER_REGEN_DISABLED")
+    watcher:RegisterEvent("PLAYER_REGEN_ENABLED")
+    watcher:SetScript("OnEvent", function()
+        for _, f in ipairs(installed) do
+            if f.nugsIsMoving() and IsProtectedFrame(f) then f.nugsEndMove() end
+        end
+    end)
+end
+
 function ns.InstallMove(frame, opts)
     if not frame then return end
     opts = opts or {}
     local label = opts.label or "the window"
+    WatchCombat(frame)
 
     frame:SetMovable(true)
 
@@ -126,6 +166,7 @@ function ns.InstallMove(frame, opts)
     local move = nil     -- non-nil only while a move is running
 
     frame.nugsBeginMove = function()
+        if Locked(frame) then return end
         if opts.canMove and not opts.canMove(frame) then return end
 
         -- FIRST, before anything else, for the re-basing reason at the top.
@@ -150,7 +191,11 @@ function ns.InstallMove(frame, opts)
         frame:StartMoving()
     end
 
+    frame.nugsIsMoving = function() return move ~= nil end
+
     frame.nugsEndMove = function()
+        -- Kept, not forgotten: the move ends, and saves, when combat does.
+        if Locked(frame) then return end
         local wasMoving = move ~= nil
         move = nil
         pcall(frame.StopMovingOrSizing, frame)
@@ -185,7 +230,6 @@ function ns.InstallMove(frame, opts)
     -- that fails on exactly that.
     frame:HookScript("OnHide", function(self)
         self.nugsEndMove()
-        pcall(self.StopMovingOrSizing, self)
     end)
 
     -- Runs only while the frame is SHOWN, and does nothing on any frame where no move
@@ -227,6 +271,17 @@ function ns.InstallMove(frame, opts)
         -- whatever the scales involved, because both sides are screen pixels.
         local jx, jy = (fl - move.fl) - dcx, (fb - move.fb) - dcy
         if math.abs(jx) <= 2 and math.abs(jy) <= 2 then return end
+
+        -- A clamped frame stops at the edge of the screen while the cursor carries on.
+        -- That is the clamp doing its job, not a jump.
+        if frame:IsClampedToScreen() then
+            local s, ui = frame:GetEffectiveScale(), UIParent:GetEffectiveScale()
+            if fl <= 2 or fb <= 2
+               or (frame:GetRight() or 0) * s >= UIParent:GetWidth() * ui - 2
+               or (frame:GetTop() or 0) * s >= UIParent:GetHeight() * ui - 2 then
+                return
+            end
+        end
 
         local point, rel, relPoint, ax, ay = frame:GetPoint(1)
         local relName = "?"

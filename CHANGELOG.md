@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.26.1
+
+- The sound you pick is the sound you get.
+- "Glow the action button" finds Blizzard's own buttons on every bar and page, and macros.
+- Copying another character's settings or loading a profile applies straight away and
+  keeps your custom sounds.
+- Changing the font no longer looks up every font you have, and opening a list in combat
+  no longer eats your key presses.
+- The Brokkoli shoutout has moved from the settings window to the addon's store page.
+
+## 0.26.0
+
+- **Pet abilities.** Whatever your pet can cast is now on the list, under its own
+  Pet heading: Spell Lock, Felstorm and Axe Toss for warlocks, Primal Rage, Master's
+  Call and the rest for hunters, Gnaw and Leap for an unholy death knight's ghoul,
+  and anything else a pet brings. It works for every class with a pet, with no
+  per-class list. Abilities with a real cooldown are ticked to start with, like
+  your own.
+- Swapping or re-summoning a pet updates the list on its own, and an ability is
+  never pulsed off another pet's cooldown in the moment between.
+- With no pet out (Grimoire of Sacrifice, for one), **Command Demon** and **Command
+  Pet** are listed instead and pulse for whatever ability they have become. While
+  a pet is out they are left off the list, because the pet's own abilities cover
+  them and you would otherwise get two icons for one press.
+- **Told when a ticked ability is too short to pulse.** The minimum cooldown
+  applies to everything, including abilities you tick yourself, so a pet's Growl
+  or Claw (6-8 seconds against the usual 20) was timed every cast and never shown.
+  The first time that happens to an ability you get one line in chat saying so and
+  how to lower the minimum. After an install or update, one login message lists any
+  ticked abilities already known to be too short, and the ability list marks them
+  "under min".
+- Shoutout to **Brokkoli** (twitch.tv/brokkolitwitchtv), whose warlock fix is where
+  pet support started.
+
 ## 0.25.1
 
 - Fixed the Enable all / Disable all / Back to auto buttons sitting on top of the

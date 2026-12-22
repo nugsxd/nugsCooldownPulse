@@ -178,9 +178,6 @@ function Glow.Fire(entry)
     end
 end
 
--- Exposed so the options list can show each ability exactly as it will look.
-function Glow.StyleFor(entry) return GlowStyle(entry) end
-
 function Glow.Preview(entry)
     local color, hold = GlowStyle(entry)
     if not color then return end
@@ -259,6 +256,9 @@ events:SetScript("OnEvent", function(_, event)
     if not (CDP.db and CDP.db.actionGlow) then return end
     -- Coalesced: dragging one ability fires several of these in a row, and each one
     -- would otherwise start its own walk of every frame in the client.
+    -- Entering the world always looks afresh: a list made while the bars were still
+    -- being built is exactly the one not to reuse.
+    if event == "PLAYER_ENTERING_WORLD" then events.force = true end
     if events.pending then return end
     events.pending = true
 
@@ -272,6 +272,8 @@ events:SetScript("OnEvent", function(_, event)
     local delay = (event == "PLAYER_ENTERING_WORLD") and 8 or 1
     C_Timer.After(delay, function()
         events.pending = false
-        Glow.Rebuild()
+        local force = events.force
+        events.force = nil
+        Glow.Rebuild(force)
     end)
 end)

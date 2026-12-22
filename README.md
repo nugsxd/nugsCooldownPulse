@@ -9,7 +9,8 @@ it, for a second or so. No bars, no timers, no permanent screen furniture.
 ## Features
 
 - Builds the list of trackable abilities from your class and active-spec spellbook,
-  then lets you tick exactly which ones you want.
+  plus your pet's abilities whenever one is out, then lets you tick exactly which
+  ones you want.
 - Movable anchor; position is remembered.
 - Show one icon at a time, or several side by side when cooldowns land together
   (grows centered, left, right, up or down).

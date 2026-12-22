@@ -29,6 +29,7 @@ end
 -- of the file never has to care which client it is running on.
 --------------------------------------------------------------------------------
 local BANK_PLAYER = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player) or 0
+local BANK_PET    = (Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Pet)    or 1
 local TYPE_SPELL  = (Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell)  or 1
 local TYPE_FLYOUT = (Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Flyout) or 2
 
@@ -372,9 +373,17 @@ function CDP.FontList()
     return list
 end
 
+-- Asked for by name rather than looked up in the list above, which fetches every font
+-- you have installed. This runs for each piece of text on every step of a slider drag.
 function CDP.FontPath()
-    for _, font in ipairs(CDP.FontList()) do
-        if font.name == CDP.db.fontKey then return font.path end
+    local name = CDP.db.fontKey
+    for _, entry in ipairs(STOCK_FONTS) do
+        if entry.name == name then return entry.path end
+    end
+    local LSM = _G.LibStub and _G.LibStub("LibSharedMedia-3.0", true)
+    if LSM and name then
+        local ok, path = pcall(LSM.Fetch, LSM, "font", name, true)
+        if ok and type(path) == "string" then return path end
     end
     return STOCK_FONTS[1].path
 end
@@ -510,6 +519,13 @@ CDP.charDefaults = {
     -- sounds above: a bar where everything glows is a bar that flickers constantly
     -- and tells you nothing. Assigning a colour is how you say this one matters.
     glows    = {},
+
+    -- [entryKey] = true once you have been told this ability is shorter than your
+    -- minimum cooldown, so the chat line is said once, not after every cast.
+    shortWarned = {},
+    -- The version whose login notice this character has already seen. nil on a
+    -- fresh install.
+    noticeVersion = false,
 }
 
 local function CopyDefaults(dst, src)
@@ -544,6 +560,22 @@ local function NormaliseSettings()
         end
         if db.soundKey == "custom" then db.soundKey = "file:Custom file" end
     end
+
+    -- 0.21.4 to 0.26.0 saved the picked cue under a name nothing played from. What
+    -- was picked is what was wanted, so it becomes the real one, once.
+    if db.sound ~= nil then
+        if type(db.sound) == "string" then db.soundKey = db.sound end
+        db.sound = nil
+    end
+end
+
+-- Everything that has to follow a wholesale change of settings, whether it came from
+-- a named profile or from another character: the catalog (which rebuilds the watch
+-- list and the glow map), the anchor and icons, then the window.
+function CDP.ApplyAll()
+    if CDP.RebuildCatalog then CDP.RebuildCatalog() end
+    if CDP.Pulse and CDP.Pulse.ApplySettings then CDP.Pulse:ApplySettings() end
+    if CDP.RefreshOptions then CDP.RefreshOptions() end
 end
 
 local function InitDB()
@@ -553,8 +585,7 @@ local function InitDB()
         defaults = CDP.defaults,
         onApply  = function()
             NormaliseSettings()
-            if CDP.RebuildCatalog then CDP.RebuildCatalog() end
-            if CDP.RefreshOptions then CDP.RefreshOptions() end
+            CDP.ApplyAll()
         end,
     })
 
@@ -629,13 +660,26 @@ function CDP.LoadProfile(name)
     local snap = CDP.Profile.account.profiles and CDP.Profile.account.profiles[name]
     if not snap then return false end
     for k, v in pairs(snap) do
-        if not PROFILE_SKIP[k] then CDP.db[k] = DeepCopy(v) end
+        if k == "customSounds" then
+            -- Added to, never replaced: a cue you added after saving the profile is
+            -- not something loading a look should throw away.
+            local have = {}
+            CDP.db.customSounds = CDP.db.customSounds or {}
+            for _, s in ipairs(CDP.db.customSounds) do have[s.name] = true end
+            for _, s in ipairs(v) do
+                if not have[s.name] then
+                    CDP.db.customSounds[#CDP.db.customSounds + 1] = DeepCopy(s)
+                end
+            end
+        elseif not PROFILE_SKIP[k] then
+            CDP.db[k] = DeepCopy(v)
+        end
     end
     -- Anything the profile predates stays at whatever it is now; CopyDefaults has
     -- already guaranteed every key exists, so nothing can end up nil.
     CDP.Profile.account.activeProfile = name
-    if CDP.Pulse and CDP.Pulse.ApplySettings then CDP.Pulse:ApplySettings() end
-    if CDP.RefreshOptions then CDP.RefreshOptions() end
+    NormaliseSettings()
+    CDP.ApplyAll()
     return true
 end
 
@@ -665,22 +709,16 @@ function CDP.ProfileStatus()
     local name = CDP.Profile.account.activeProfile
     local stored = name and CDP.Profile.account.profiles and CDP.Profile.account.profiles[name]
     if not stored then return nil, false end
-    return name, SameSettings(ProfileSnapshot(), stored)
+    -- The cue list is a library rather than part of the look, and loading only ever
+    -- adds to it, so a longer one does not make the profile "modified".
+    local live, saved = ProfileSnapshot(), DeepCopy(stored)
+    live.customSounds, saved.customSounds = nil, nil
+    return name, SameSettings(live, saved)
 end
 
 function CDP.DeleteProfile(name)
     if not (CDP.Profile.account.profiles and CDP.Profile.account.profiles[name]) then return false end
     CDP.Profile.account.profiles[name] = nil
-    return true
-end
-
-function CDP.RenameProfile(old, new)
-    new = Trim(new)
-    if new == "" then return false end
-    if not (CDP.Profile.account.profiles and CDP.Profile.account.profiles[old]) then return false end
-    if CDP.Profile.account.profiles[new] then return false end          -- never silently overwrite
-    CDP.Profile.account.profiles[new] = CDP.Profile.account.profiles[old]
-    CDP.Profile.account.profiles[old] = nil
     return true
 end
 
@@ -709,6 +747,8 @@ local function AddSpell(list, seen, spellID, group, core)
         baseCD = BaseCD(spellID),
         group  = group or "Spells",
         core   = core and true or false,
+        -- Command Demon / Command Pet: the cooldown is on what it has become.
+        proxy  = CDP.IS_PET_COMMAND and CDP.IS_PET_COMMAND[spellID] or nil,
     }
 end
 
@@ -774,6 +814,71 @@ local function ScanSpellbook(list, seen)
     end
 end
 
+--------------------------------------------------------------------------------
+-- Pets
+--
+-- A pet's abilities are not in your spellbook. They live in a second bank of it,
+-- the one the spellbook's Pet tab draws, and that is where their cooldowns are
+-- kept too: Blizzard's own Pet tab reads them with GetSpellBookItemCooldown(slot,
+-- Pet), which hands back the same table as GetSpellCooldown, with the same
+-- NeverSecret isActive and isOnGCD. So a pet ability rides the existing engine; it
+-- just reads its state by slot instead of by spell id.
+--
+-- Covers every class with a pet at once - hunter, warlock, unholy death knight,
+-- and whatever else summons something with a spellbook - with no per-class list.
+--------------------------------------------------------------------------------
+local PET_GROUP = _G.PET or "Pet"
+
+-- Buttons on YOUR bar that turn into the pet's special ability: Command Demon
+-- becomes Spell Lock, Axe Toss, Seduction; Command Pet becomes Primal Rage, Master's
+-- Call and so on. With the pet out, its own entries above are the real thing and
+-- these would only be a second icon for the same press, so they are left out. With
+-- no pet spellbook (Grimoire of Sacrifice) they are the only way in, and their
+-- cooldown is read through whatever they currently are - asking the button itself
+-- reports nothing useful. Thanks to the warlock player whose fix showed this.
+local PET_COMMANDS = {
+    WARLOCK = 119898,   -- Command Demon
+    HUNTER  = 272651,   -- Command Pet
+}
+local IS_PET_COMMAND = {}
+for _, id in pairs(PET_COMMANDS) do IS_PET_COMMAND[id] = true end
+CDP.IS_PET_COMMAND = IS_PET_COMMAND
+
+local function ScanPetSpellbook(list, seen)
+    if not (C_SpellBook and C_SpellBook.HasPetSpells and C_SpellBook.GetSpellBookItemInfo) then return 0 end
+    local count = C_SpellBook.HasPetSpells() or 0
+    local added = 0
+    for slot = 1, count do
+        local info = C_SpellBook.GetSpellBookItemInfo(slot, BANK_PET)
+        -- Attack, Follow, Assist and the stances carry no spell; only abilities do.
+        -- Whether an ability comes back typed Spell or PetAction is not something
+        -- the docs pin down, so the spell id decides rather than the type.
+        local spellID = info and not info.isPassive and info.spellID
+        local autoAttack = spellID and C_SpellBook.IsAutoAttackSpellBookItem
+                           and C_SpellBook.IsAutoAttackSpellBookItem(slot, BANK_PET)
+        if spellID and not autoAttack then
+            local before = #list
+            AddSpell(list, seen, spellID, PET_GROUP, true)
+            if #list > before then
+                local entry = list[#list]
+                entry.bank   = "pet"
+                entry.slot   = slot
+                -- What the slot held, to notice when it no longer does.
+                entry.slotID     = spellID
+                entry.slotAction = info.actionID
+                added = added + 1
+            end
+        end
+    end
+    return added
+end
+
+local function AddPetCommand(list, seen)
+    local _, classFile = UnitClass("player")
+    local id = PET_COMMANDS[classFile or ""]
+    if id then AddSpell(list, seen, id, (UnitClass("player")), true) end
+end
+
 local TRINKET_SLOTS = { 13, 14 }
 
 local function ScanItems(list)
@@ -812,16 +917,85 @@ function CDP.LearnLength(entry, seconds)
     if not known or seconds > known then
         store[entry.key] = math.floor(seconds * 10 + 0.5) / 10
     end
+    CDP.WarnIfShort(entry)
+end
+
+--------------------------------------------------------------------------------
+-- Shorter than the minimum
+--
+-- The minimum cooldown applies to everything, ticked or not, so an ability you
+-- ticked yourself can be timed every cast and never pulse - Growl and Claw on a
+-- hunter pet are 6-8s against a 20s minimum. Nothing on screen said so; it looked
+-- broken. Now it is said in chat (once per ability, and once at login after an
+-- install or update) and tagged in the ability list.
+--
+-- Only a length we timed ourselves counts. GetSpellBaseCooldown lies (see above), and
+-- a warning built on it would tell people to lower the minimum for no reason.
+--------------------------------------------------------------------------------
+function CDP.UnderMinimum(entry)
+    if entry.kind ~= "spell" or not CDP.db or not CDP.IsEnabled(entry) then return false end
+    local length = CDP.TrustedLength(entry)
+    return length ~= nil and length < CDP.db.minCooldown
+end
+
+local function Secs(entry)
+    return string.format("%ds", math.floor((CDP.TrustedLength(entry) or 0) + 0.5))
+end
+
+local function FixHint()
+    return string.format("Lower |cffffd479Minimum cooldown|r in |cffffd479/ncp|r, or type |cffffd479/ncp min 5|r. Yours is %ds.",
+        CDP.db.minCooldown)
+end
+
+function CDP.WarnIfShort(entry)
+    local warned = CDP.char and CDP.char.shortWarned
+    if not warned or warned[entry.key] or not CDP.UnderMinimum(entry) then return end
+    warned[entry.key] = true
+    CDP.Print(string.format("%s (%s) is shorter than your minimum cooldown, so it will not pulse. %s",
+        entry.name, Secs(entry), FixHint()))
+end
+
+-- Once per version, a few seconds after login: anything ticked that is already
+-- known to be too short. A fresh install has timed nothing yet, so it gets the
+-- general tip instead - and an update with nothing to report says nothing at all.
+function CDP.LoginNotice()
+    local char, db = CDP.char, CDP.db
+    if not (char and db) or char.noticeVersion == CDP.version then return end
+    local fresh = not char.noticeVersion and next(char.learned) == nil
+    char.noticeVersion = CDP.version
+
+    local short = {}
+    for _, entry in ipairs(CDP.catalog) do
+        if CDP.UnderMinimum(entry) then
+            short[#short + 1] = entry.name .. " (" .. Secs(entry) .. ")"
+            char.shortWarned[entry.key] = true
+        end
+    end
+    if #short > 0 then
+        CDP.Print(string.format("ticked but shorter than your minimum cooldown, so they will not pulse: %s. %s",
+            table.concat(short, ", "), FixHint()))
+    elseif fresh then
+        CDP.Print(string.format("abilities with a cooldown under %ds never pulse, even when ticked. "
+            .. "Tracking short ones, like a pet's Growl? Lower |cffffd479Minimum cooldown|r in |cffffd479/ncp|r.",
+            db.minCooldown))
+    end
 end
 
 -- Learned length if we have one, otherwise the client's claim, otherwise nil.
 function CDP.Length(entry)
-    return CDP.char.learned[entry.key] or entry.baseCD
+    return CDP.TrustedLength(entry) or entry.baseCD
 end
 
 -- Only a length we watched with our own eyes is trusted enough to discard a pulse.
+--
+-- Unless it is under half of what the client claims. The client's figure is wrong by
+-- being too SHORT, never too long, and haste or talents do not halve a cooldown - so
+-- that is a run that was reset, or one picked up part way through, and believing it
+-- would untick the ability for good.
 function CDP.TrustedLength(entry)
-    return CDP.char.learned[entry.key]
+    local seen = CDP.char.learned[entry.key]
+    if seen and entry.baseCD and seen < entry.baseCD * 0.5 then return nil end
+    return seen
 end
 
 -- Auto rule for anything the user has not explicitly toggled: on if its base
@@ -938,7 +1112,13 @@ end
 
 function CDP.RebuildCatalog()
     local list, seen = {}, {}
+    -- Pet first: if it has abilities, the command buttons that stand in for them
+    -- are marked seen so the spellbook walk below does not add them a second time.
+    if ScanPetSpellbook(list, seen) > 0 then
+        for id in pairs(IS_PET_COMMAND) do seen[id] = true end
+    end
     ScanSpellbook(list, seen)
+    AddPetCommand(list, seen)
     ScanItems(list)
     table.sort(list, function(a, b)
         if a.group ~= b.group then return a.group < b.group end
@@ -955,6 +1135,10 @@ function CDP.RebuildCatalog()
         if old then
             old.name, old.icon, old.baseCD  = entry.name, entry.icon, entry.baseCD
             old.group, old.core             = entry.group, entry.core
+            -- A pet's slots shift when it is swapped or learns something, so the
+            -- slot must come from this scan, never the last one.
+            old.bank, old.slot, old.slotID  = entry.bank, entry.slot, entry.slotID
+            old.slotAction, old.proxy       = entry.slotAction, entry.proxy
             list[i] = old
         end
     end
@@ -1053,33 +1237,61 @@ end
 -- The spell whose cooldown actually represents this entry. For an on-use trinket
 -- that is the spell the item casts.
 local function EntrySpellID(entry)
-    if entry.kind == "spell" then return entry.id end
+    if entry.kind == "spell" then
+        if entry.proxy then return OverrideID(entry.id) end
+        return entry.id
+    end
     return ItemSpellID(entry.id)
 end
 
--- Returns: isRunningACooldown, isThatJustTheGCD, exactEndTime (nil when withheld).
-local function ReadState(entry)
-    if not (C_Spell and C_Spell.GetSpellCooldown) then return nil end
-    local spellID = EntrySpellID(entry)
-    if not spellID then return nil end
+-- A pet ability's cooldown, read from its spellbook slot the way the Pet tab does.
+-- nil when the slot no longer holds it - the pet was dismissed or swapped and the
+-- rebuild that follows has not run yet - so nothing is read off the wrong ability.
+local function ReadPetCooldown(entry)
+    local book = C_SpellBook
+    if not (book and book.GetSpellBookItemCooldown and book.GetSpellBookItemType and entry.slot) then return nil end
+    local _, actionID, spellID = book.GetSpellBookItemType(entry.slot, BANK_PET)
+    if actionID ~= entry.slotAction and spellID ~= entry.slotID then
+        -- Through the table: the local is declared further down the file.
+        if CDP.ScheduleRebuild then CDP.ScheduleRebuild() end
+        return nil
+    end
+    return book.GetSpellBookItemCooldown(entry.slot, BANK_PET)
+end
 
-    local info = C_Spell.GetSpellCooldown(spellID)
+-- Returns: isRunningACooldown, isThatJustTheGCD, exactEndTime, exactLength (the last
+-- two nil when withheld).
+local function ReadState(entry)
+    local info
+    if entry.bank == "pet" then
+        info = ReadPetCooldown(entry)
+    else
+        if not (C_Spell and C_Spell.GetSpellCooldown) then return nil end
+        local spellID = EntrySpellID(entry)
+        if not spellID then return nil end
+        info = C_Spell.GetSpellCooldown(spellID)
+    end
     if not info then return nil end
 
     -- isActive and isOnGCD are NeverSecret. startTime and duration are not, so they
     -- come back nil in combat and we simply do without them.
-    local expires
+    local expires, length
     local start, duration = Plain(info.startTime), Plain(info.duration)
     if start and duration and start > 0 and duration > MIN_REAL then
-        expires = start + duration
+        expires, length = start + duration, duration
     end
 
-    return info.isActive and true or false, info.isOnGCD and true or false, expires
+    return info.isActive and true or false, info.isOnGCD and true or false, expires, length
 end
 
 local function HandleEntry(entry, st, now)
-    local active, onGCD, expires = ReadState(entry)
+    local active, onGCD, expires, length = ReadState(entry)
     if active == nil then return end
+
+    -- Already running the first time we look - after a /reload, or a pet summoned mid
+    -- cooldown. How long it takes from here says nothing about how long it is.
+    local firstLook = not st.seen
+    st.seen = true
 
     local db      = CDP.db
     local running = active and not onGCD
@@ -1089,6 +1301,8 @@ local function HandleEntry(entry, st, now)
             st.on        = true
             st.startedAt = now
             st.prefired  = false
+            st.partial   = firstLook
+            if length then CDP.LearnLength(entry, length) end
         end
         if expires then st.expires = expires end
 
@@ -1103,9 +1317,9 @@ local function HandleEntry(entry, st, now)
             if st.expires then
                 due = st.expires - lead
             else
-                local length = CDP.TrustedLength(entry)
-                if length and length >= db.minCooldown then
-                    due = (st.startedAt or now) + length - lead
+                local known = CDP.TrustedLength(entry)
+                if known and known >= db.minCooldown and not st.partial then
+                    due = (st.startedAt or now) + known - lead
                 end
             end
             if due and now >= due then
@@ -1122,13 +1336,13 @@ local function HandleEntry(entry, st, now)
 
         -- We timed that ourselves, so it is real data even in combat - which is how
         -- cooldown lengths get learned during a fight and not just in a city.
-        CDP.LearnLength(entry, elapsed)
+        if not st.partial then CDP.LearnLength(entry, elapsed) end
 
-        local length = math.max(elapsed, CDP.TrustedLength(entry) or 0)
-        if elapsed >= MIN_REAL and length >= db.minCooldown and not st.prefired then
+        local longest = math.max(elapsed, CDP.TrustedLength(entry) or 0)
+        if elapsed >= MIN_REAL and longest >= db.minCooldown and not st.prefired then
             CDP.FireEntry(entry, "ready")
         end
-        st.startedAt, st.expires, st.prefired = nil, nil, false
+        st.startedAt, st.expires, st.prefired, st.partial = nil, nil, false, nil
     end
 end
 
@@ -1205,36 +1419,51 @@ end
 local SLOT_NAMED = { "EABButton", "BT4Button", "DominosActionButton" }
 
 -- Blizzard's own bars, which are named by position within a bar rather than by slot.
--- Fixed ranges, so the arithmetic is exact.
 local BLIZZ_BARS = {
-    { prefix = "ActionButton",                first = 1   },
-    { prefix = "MultiBarBottomLeftButton",    first = 61  },
-    { prefix = "MultiBarBottomRightButton",   first = 49  },
-    { prefix = "MultiBarRightButton",         first = 25  },
-    { prefix = "MultiBarLeftButton",          first = 37  },
-    { prefix = "MultiBar5Button",             first = 145 },
-    { prefix = "MultiBar6Button",             first = 157 },
-    { prefix = "MultiBar7Button",             first = 169 },
+    "ActionButton", "MultiBarBottomLeftButton", "MultiBarBottomRightButton",
+    "MultiBarRightButton", "MultiBarLeftButton",
+    "MultiBar5Button", "MultiBar6Button", "MultiBar7Button",
 }
+
+-- The slot a button holds right now, or nil. Bar addons keep it in the "action"
+-- attribute; Blizzard's own buttons work it out from their id and page and leave it
+-- in a plain field. Asked of the button every time rather than worked out from its
+-- name, because a paged bar changes slot under the same name.
+local function SlotOf(frame)
+    local slot = tonumber(frame:GetAttribute("action"))
+                 or (type(frame.action) == "number" and frame.action) or nil
+    if slot and slot >= 1 and slot <= 180 then return slot end
+end
+
+local function Take(found, frame)
+    if type(frame) ~= "table" or not frame.GetAttribute then return end
+    local slot = SlotOf(frame)
+    if not slot then return end
+    local name = frame.GetName and frame:GetName() or nil
+    found[#found + 1] = { frame = frame, slot = slot, name = name, owner = OwnerOf(name) }
+end
+
+-- Blizzard's own. They exist even when a bar addon has replaced them, hidden, so
+-- `onlyIfShown` is how the caller asks whether these are the bars actually in use.
+local function StockButtons(found, onlyIfShown)
+    local mine, shown = {}, false
+    for _, prefix in ipairs(BLIZZ_BARS) do
+        for i = 1, 12 do
+            local frame = _G[prefix .. i]
+            Take(mine, frame)
+            if frame and frame.IsVisible and frame:IsVisible() then shown = true end
+        end
+    end
+    if onlyIfShown and not shown then return end
+    for _, b in ipairs(mine) do found[#found + 1] = b end
+end
 
 local function ByName()
     local found = {}
-    local function take(frame, slot)
-        if not frame or not frame.GetAttribute then return end
-        -- Verified rather than trusted: the name says which slot it SHOULD hold and
-        -- the attribute says which one it does.
-        if tonumber(frame:GetAttribute("action")) ~= slot then return end
-        local name = frame.GetName and frame:GetName() or nil
-        found[#found + 1] = { frame = frame, slot = slot, name = name,
-                              owner = OwnerOf(name) }
-    end
-
     for _, prefix in ipairs(SLOT_NAMED) do
-        for slot = 1, 180 do take(_G[prefix .. slot], slot) end
+        for slot = 1, 180 do Take(found, _G[prefix .. slot]) end
     end
-    for _, bar in ipairs(BLIZZ_BARS) do
-        for i = 1, 12 do take(_G[bar.prefix .. i], bar.first + i - 1) end
-    end
+    StockButtons(found, true)
     return found
 end
 
@@ -1259,18 +1488,20 @@ local SLICE = 500
 local waiting = {}
 
 function CDP.ScanActionButtonsAsync(onDone, force)
-    if not force and scanCache and (GetTime() - scanCacheAt) < 30 then
-        onDone(scanCache)
+    -- Named lookup first. If it finds anything at all, that is the answer and no
+    -- frame walk happens - which is the difference between instant and a visible
+    -- stall on a heavily-addoned client. Cheap enough never to be cached.
+    local named = ByName()
+    if #named > 0 then
+        onDone(named)
         return
     end
 
-    -- Named lookup first. If it finds anything at all, that is the answer and no
-    -- frame walk happens - which is the difference between instant and a visible
-    -- stall on a heavily-addoned client.
-    local named = ByName()
-    if #named > 0 then
-        scanCache, scanCacheAt = named, GetTime()
-        onDone(named)
+    -- A walk is worth reusing for a while, but only for WHICH buttons there are. The
+    -- slot each one holds is read again, because a form or a stealth bar changes it.
+    if not force and scanCache and (GetTime() - scanCacheAt) < 30 then
+        for _, b in ipairs(scanCache) do b.slot = SlotOf(b.frame) or b.slot end
+        onDone(scanCache)
         return
     end
 
@@ -1293,6 +1524,8 @@ function CDP.ScanActionButtonsAsync(onDone, force)
         while frame and budget > 0 do
             local getAttr = frame.GetAttribute
             if getAttr then
+                -- The attribute only: a plain "action" field on a stranger's frame
+                -- could mean anything. Blizzard's own are added by name at the end.
                 local slot = tonumber(getAttr(frame, "action"))
                 if slot and slot >= 1 and slot <= 180 then
                     local name = frame.GetName and frame:GetName() or nil
@@ -1305,6 +1538,7 @@ function CDP.ScanActionButtonsAsync(onDone, force)
         end
         if not frame then
             ticker:Cancel()
+            StockButtons(found)
             scanCache, scanCacheAt, scanning = found, GetTime(), false
             -- Everyone who asked while this was running, in one go. The list is
             -- emptied FIRST so a callback that starts another scan cannot be handed
@@ -1316,13 +1550,6 @@ function CDP.ScanActionButtonsAsync(onDone, force)
     end)
 end
 
--- The cached result, or nil if the walk has not finished yet. Nothing may force a
--- synchronous scan: that is what kept timing out.
-function CDP.ScanActionButtons()
-    return scanCache
-end
-
-
 -- Which of those buttons currently hold a spell, and which spell. This is the half
 -- that decides whether a watched ability can be matched to a button at all.
 -- `spellSlots` and `itemSlots` are keyed the same way the watch list identifies
@@ -1333,15 +1560,29 @@ function CDP.ActionButtonReport(onDone, force)
     local byOwner, withSpell, unreadable = {}, 0, 0
     local spellSlots, itemSlots = {}, {}
 
+    -- Under the spell on the button and under the one it is a version of: the watch
+    -- list holds base ids, and a talent swaps the id on the bar for its own.
+    local function AddSpellSlot(id, b)
+        withSpell = withSpell + 1
+        spellSlots[id] = spellSlots[id] or {}
+        table.insert(spellSlots[id], b)
+        local base = BaseSpellID(id)
+        if base and base ~= id then
+            spellSlots[base] = spellSlots[base] or {}
+            table.insert(spellSlots[base], b)
+        end
+    end
+
     for _, b in ipairs(buttons) do
         byOwner[b.owner] = (byOwner[b.owner] or 0) + 1
-        local ok, actionType, id = pcall(GetActionInfo, b.slot)
+        local ok, actionType, id, subType = pcall(GetActionInfo, b.slot)
         if not ok then
             unreadable = unreadable + 1
         elseif actionType == "spell" and id then
-            withSpell = withSpell + 1
-            spellSlots[id] = spellSlots[id] or {}
-            table.insert(spellSlots[id], b)
+            AddSpellSlot(id, b)
+        elseif actionType == "macro" and subType == "spell" and id then
+            -- A macro showing a spell answers with the spell itself.
+            AddSpellSlot(id, b)
         elseif actionType == "item" and id then
             -- Trinkets and potions. Exactly the kind of cooldown this addon is for,
             -- so they are matched the same way rather than treated as an oddity.
@@ -1353,11 +1594,7 @@ function CDP.ActionButtonReport(onDone, force)
             -- a glow would need to follow. Recorded separately because it can change
             -- without the button itself changing - a modifier or a stance is enough.
             local okM, macroSpell = pcall(GetMacroSpell, id)
-            if okM and macroSpell then
-                withSpell = withSpell + 1
-                spellSlots[macroSpell] = spellSlots[macroSpell] or {}
-                table.insert(spellSlots[macroSpell], b)
-            end
+            if okM and macroSpell then AddSpellSlot(macroSpell, b) end
         end
     end
 
@@ -1514,7 +1751,13 @@ driver:SetScript("OnUpdate", function(_, elapsed)
     sinceScan = 0
 
     local db = CDP.db
-    if not db or not db.enabled then return end
+    if not db then return end
+    if not db.enabled then
+        -- Forgotten rather than frozen, or switching back on would announce every
+        -- cooldown that was running when it was switched off.
+        if next(CDP.state) then wipe(CDP.state) end
+        return
+    end
 
     local now   = GetTime()
     local state = CDP.state
@@ -1574,7 +1817,8 @@ local function RegisterWithSuite()
         -- `learned` is a measured cooldown cache: machine written, per character,
         -- and meaningless to anybody else. The spell list and priority order are
         -- the parts of this addon worth sharing, and they stay.
-        excludeChar = { learned = true },
+        -- shortWarned / noticeVersion record what THIS character has been told.
+        excludeChar = { learned = true, shortWarned = true, noticeVersion = true },
     }
 end
 
@@ -1587,6 +1831,9 @@ events:RegisterEvent("SPELLS_CHANGED")
 -- opponent and nameplate too.
 events:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
 events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
+-- Summoning, dismissing or swapping a pet changes which abilities exist and which
+-- slot each sits in. SPELLS_CHANGED usually covers it; this makes sure.
+events:RegisterUnitEvent("UNIT_PET", "player")
 if C_EventUtils and C_EventUtils.IsEventValid then
     for _, name in ipairs({ "TRAIT_CONFIG_UPDATED", "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" }) do
         if C_EventUtils.IsEventValid(name) then events:RegisterEvent(name) end
@@ -1606,6 +1853,9 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         CDP.Profile:Attach()
         CDP.RebuildCatalog()
         CDP.Quiet(3.0)
+        -- Late enough to land below the login chatter, and after the loading-screen
+        -- rebuild has filled in the pet.
+        C_Timer.After(8, function() CDP.LoginNotice() end)
         -- Reads the db through a function every time: a profile load replaces the
         -- settings' contents, and a captured table would go on answering for the old.
         -- Taking off mid-pulse drops what is on screen; new ones are held in CanFire.

@@ -128,6 +128,10 @@ end
 --                repair would never fire - which is how a migration silently stops
 --                working the moment it is moved behind one.
 --
+-- opts.keep      key names in the settings table that are this character's own data
+--                rather than settings: a log, a backup. They stay where they are when
+--                settings are copied, and are never handed to another character.
+--
 -- Returns this character's settings table. Assign it wherever the addon previously
 -- assigned the account-wide one and every existing read and write keeps working.
 ---@return table settings this character's settings
@@ -137,6 +141,7 @@ function Profile:Init(opts)
     self.onApply    = opts.onApply
     self.migrate    = opts.migrate
     self.carry      = opts.carry
+    self.keep       = opts.keep or {}
 
     local db = _G[self.globalName]
     if type(db) ~= "table" then
@@ -162,6 +167,13 @@ function Profile:Init(opts)
 
     self.db = self:Bind(key)
     return self.db
+end
+
+-- A copy of a settings table that can be given to another character: opts.keep left out.
+function Profile:Settings(source)
+    local out = DeepCopy(source)
+    for _, name in ipairs(self.keep) do out[name] = nil end
+    return out
 end
 
 -- Bind this character's stored settings, migrating and seeding as needed.
@@ -190,7 +202,7 @@ function Profile:Bind(key)
         for _, name in ipairs(self.carry or {}) do Take(name) end
         if found then
             db.chars[key]  = db.chars[key] or carried
-            db.template    = db.template or DeepCopy(carried)
+            db.template    = db.template or self:Settings(carried)
         end
         db.profileVersion = 1
     end
@@ -198,7 +210,7 @@ function Profile:Bind(key)
     -- A character with nothing yet is seeded from the template, or from defaults
     -- when there is no template. A COPY of the template, never a reference to it.
     if not db.chars[key] then
-        db.chars[key] = db.template and DeepCopy(db.template) or {}
+        db.chars[key] = db.template and self:Settings(db.template) or {}
     end
 
     db.roster[key] = RosterEntry()
@@ -280,7 +292,13 @@ end
 
 function Profile:Apply(source)
     if type(source) ~= "table" or not self.db then return false end
-    Replace(self.db, source)
+    local kept = {}
+    for _, name in ipairs(self.keep) do kept[name] = self.db[name] end
+    Replace(self.db, self:Settings(source))
+    for name, value in pairs(kept) do self.db[name] = value end
+    -- The character copied from may not have logged in since an update, so what it
+    -- has stored gets the same repairs it would have had at login.
+    if self.migrate then self.migrate(self.db) end
     FillDefaults(self.db, self.defaults)
     if self.onApply then self.onApply() end
     return true
@@ -302,7 +320,9 @@ function Profile:CopyToAll()
     local written = 0
     for key in pairs(self.account.chars or {}) do
         if key ~= self.key then
-            self.account.chars[key] = DeepCopy(self.db)
+            local mine, theirs = self.account.chars[key], self:Settings(self.db)
+            for _, name in ipairs(self.keep) do theirs[name] = mine[name] end
+            self.account.chars[key] = theirs
             written = written + 1
         end
     end
@@ -310,7 +330,7 @@ function Profile:CopyToAll()
 end
 
 function Profile:SaveTemplate()
-    self.account.template = DeepCopy(self.db)
+    self.account.template = self:Settings(self.db)
 end
 
 function Profile:ApplyTemplate()

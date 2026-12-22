@@ -30,12 +30,23 @@ local NO_PRIORITY = 10000   -- sorts after anything explicitly ranked
 --------------------------------------------------------------------------------
 -- Anchor
 --------------------------------------------------------------------------------
+-- Always as an offset from the centre of the screen, whatever corner the drag left the
+-- frame hanging from: that is what the X and Y boxes in the settings say they are.
 local function SavePosition()
-    local point, _, _, x, y = anchor:GetPoint(1)
-    if not point then return end
-    CDP.db.anchor.point = point
-    CDP.db.anchor.x     = math.floor(x + 0.5)
-    CDP.db.anchor.y     = math.floor(y + 0.5)
+    local x, y   = anchor:GetCenter()
+    local ux, uy = UIParent:GetCenter()
+    if not (x and ux) then return end
+    CDP.db.anchor.point = "CENTER"
+    CDP.db.anchor.x     = math.floor(x - ux + 0.5)
+    CDP.db.anchor.y     = math.floor(y - uy + 0.5)
+end
+
+local function PlaceAnchor()
+    local a = CDP.db.anchor
+    anchor:ClearAllPoints()
+    anchor:SetPoint(a.point, UIParent, a.point, a.x, a.y)
+    -- Saved by an older version from a corner: same spot, said from the centre.
+    if a.point ~= "CENTER" then SavePosition() end
 end
 
 function Pulse:Init()
@@ -44,7 +55,7 @@ function Pulse:Init()
 
     anchor = CreateFrame("Frame", "nugsCooldownPulseAnchor", UIParent)
     anchor:SetSize(db.size, db.size)
-    anchor:SetPoint(db.anchor.point, UIParent, db.anchor.point, db.anchor.x, db.anchor.y)
+    PlaceAnchor()
     anchor:SetFrameStrata("HIGH")
     anchor:SetClampedToScreen(true)
     anchor:EnableMouse(false)
@@ -218,9 +229,8 @@ function Pulse:ApplySettings()
     if not anchor then return end
     local db = CDP.db
 
-    anchor:ClearAllPoints()
-    anchor:SetPoint(db.anchor.point, UIParent, db.anchor.point, db.anchor.x, db.anchor.y)
     anchor:SetSize(db.size, db.size)
+    PlaceAnchor()
 
     EnsurePool(db.mode == "row" and db.maxIcons or 1)
     for _, ic in ipairs(icons) do
@@ -236,10 +246,6 @@ function Pulse:ApplySettings()
 end
 
 function Pulse:ApplyFont()
-    for _, ic in ipairs(icons) do StyleIcon(ic) end
-end
-
-function Pulse:ApplyIconStyle()
     for _, ic in ipairs(icons) do StyleIcon(ic) end
 end
 
