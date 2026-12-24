@@ -17,6 +17,7 @@ CDP.Pulse = Pulse
 
 local anchor
 local icons  = {}   -- every icon frame ever created
+local sample = {}   -- the ones in the settings window's preview
 local active = {}   -- the ones animating right now, in display order
 local queue  = {}   -- waiting their turn
 Pulse.queue  = queue
@@ -112,10 +113,11 @@ local function StyleIcon(ic)
     end
 end
 
-local function NewIcon()
+-- One icon, by itself: in no pool, and nothing moves it yet.
+local function BuildIcon(name, parent)
     -- A Button rather than a Frame: Masque skins buttons, and this costs nothing
     -- when Masque is absent since the mouse is disabled either way.
-    local ic = CreateFrame("Button", "nugsCooldownPulseIcon" .. (#icons + 1), anchor)
+    local ic = CreateFrame("Button", name, parent)
     ic:EnableMouse(false)
     -- Size it before anything else touches it. A skin asked to dress a 0x0 button
     -- computes its border from nothing, and the result is a texture stretched across
@@ -138,11 +140,15 @@ local function NewIcon()
     ic.name:SetPoint("TOP", ic, "BOTTOM", 0, -4)
     ic.name:SetJustifyH("CENTER")
 
-    ic:SetScript("OnUpdate", function(self, elapsed) Pulse:Advance(self, elapsed) end)
-
-    icons[#icons + 1] = ic
     StyleIcon(ic)              -- final size and trim first
     Pulse:RegisterMasque(ic)   -- only then hand it to the skin
+    return ic
+end
+
+local function NewIcon()
+    local ic = BuildIcon("nugsCooldownPulseIcon" .. (#icons + 1), anchor)
+    ic:SetScript("OnUpdate", function(self, elapsed) Pulse:Advance(self, elapsed) end)
+    icons[#icons + 1] = ic
     return ic
 end
 
@@ -186,23 +192,25 @@ end
 --------------------------------------------------------------------------------
 -- Layout
 --------------------------------------------------------------------------------
-local function SortActive()
-    table.sort(active, function(a, b)
+local function SortIcons(list)
+    table.sort(list, function(a, b)
         if a.priority ~= b.priority then return a.priority < b.priority end
         return (a.startedAt or 0) < (b.startedAt or 0)
     end)
 end
 
-local function LayoutIcons()
+-- The live icons round the anchor, unless told otherwise.
+local function LayoutIcons(list, origin)
+    list, origin = list or active, origin or anchor
     local db   = CDP.db
     local size = db.size
     local step = size + size * GAP_RATIO
     local grow = db.grow
-    local count = #active
+    local count = #list
 
-    SortActive()
+    SortIcons(list)
 
-    for index, ic in ipairs(active) do
+    for index, ic in ipairs(list) do
         local offset
         if grow == "centered" then
             offset = (index - (count + 1) / 2) * step
@@ -212,13 +220,13 @@ local function LayoutIcons()
 
         ic:ClearAllPoints()
         if grow == "up" then
-            ic:SetPoint("CENTER", anchor, "CENTER", 0, offset)
+            ic:SetPoint("CENTER", origin, "CENTER", 0, offset)
         elseif grow == "down" then
-            ic:SetPoint("CENTER", anchor, "CENTER", 0, -offset)
+            ic:SetPoint("CENTER", origin, "CENTER", 0, -offset)
         elseif grow == "left" then
-            ic:SetPoint("CENTER", anchor, "CENTER", -offset, 0)
+            ic:SetPoint("CENTER", origin, "CENTER", -offset, 0)
         else   -- "right" and "centered" both run horizontally
-            ic:SetPoint("CENTER", anchor, "CENTER", offset, 0)
+            ic:SetPoint("CENTER", origin, "CENTER", offset, 0)
         end
     end
 end
@@ -237,6 +245,7 @@ function Pulse:ApplySettings()
         if not ic.busy then ic:SetScale(1) end   -- never re-skin a mid-animation scale
         StyleIcon(ic)
     end
+    for _, ic in ipairs(sample) do StyleIcon(ic) end
     LayoutIcons()
     self:SetLocked(db.locked)
 
@@ -247,6 +256,7 @@ end
 
 function Pulse:ApplyFont()
     for _, ic in ipairs(icons) do StyleIcon(ic) end
+    for _, ic in ipairs(sample) do StyleIcon(ic) end
 end
 
 --------------------------------------------------------------------------------
@@ -380,9 +390,9 @@ function Pulse:Add(entry)
     end
 end
 
-local function StartIcon(item)
+-- Puts an ability on an icon, at the first instant of its pulse.
+local function Begin(ic, item)
     local db = CDP.db
-    local ic = AcquireIcon()
 
     ic.busy      = true
     ic.key       = item.key
@@ -396,9 +406,12 @@ local function StartIcon(item)
     ic:SetScale(db.popScale)
     ic:SetAlpha(0)
     ic:Show()
+end
 
+local function StartIcon(item)
+    local ic = AcquireIcon()
+    Begin(ic, item)
     active[#active + 1] = ic
-    return ic
 end
 
 function Pulse:Flush()
@@ -434,13 +447,17 @@ end
 -- Hand-rolled instead of an AnimationGroup so every duration is a live setting:
 -- change a slider and the very next pulse uses it, with no frame rebuild.
 --------------------------------------------------------------------------------
-local function FinishIcon(ic)
+local function Park(ic)
     ic.busy = false
     ic.key  = nil
     -- Park it at a neutral scale so it is never re-skinned mid-pop.
     ic:SetScale(1)
     ic:SetAlpha(0)
     ic:Hide()
+end
+
+local function FinishIcon(ic)
+    Park(ic)
     for index, other in ipairs(active) do
         if other == ic then
             table.remove(active, index)
@@ -461,9 +478,8 @@ local function FinishIcon(ic)
     end
 end
 
-function Pulse:Advance(ic, elapsed)
-    if not ic.busy then return end
-
+-- One step of the pulse. True once it is over.
+local function Animate(ic, elapsed)
     local db      = CDP.db
     local fadeIn  = math.max(0, db.fadeIn)
     local hold    = math.max(0, db.hold)
@@ -486,9 +502,12 @@ function Pulse:Advance(ic, elapsed)
         ic:SetAlpha(peak * (1 - p))
         ic:SetScale(1)
     else
-        ic:SetAlpha(0)
-        FinishIcon(ic)
+        return true
     end
+end
+
+function Pulse:Advance(ic, elapsed)
+    if ic.busy and Animate(ic, elapsed) then FinishIcon(ic) end
 end
 
 -- "Hide while flying" taking effect: clear what is on screen and what is waiting.
@@ -504,6 +523,9 @@ end
 --------------------------------------------------------------------------------
 -- Test
 --------------------------------------------------------------------------------
+-- For when nothing is being tracked, so a test still shows something.
+local STAND_IN = { key = "test", kind = "spell", id = 0, name = "Test Pulse", icon = 135726 }
+
 function Pulse:Test()
     if not anchor then return end
 
@@ -514,8 +536,96 @@ function Pulse:Test()
         if shown >= (CDP.db.mode == "row" and CDP.db.maxIcons or 3) then break end
     end
 
-    if shown == 0 then
-        -- Nothing selected yet: fall back to a stock icon so the preview still works.
-        self:Add({ key = "test", kind = "spell", id = 0, name = "Test Pulse", icon = 135726 })
+    if shown == 0 then self:Add(STAND_IN) end
+end
+
+--------------------------------------------------------------------------------
+-- Preview
+-- The pulse over and over, for the settings window: the same icons, layout and
+-- animation as the real one, in a frame of its own. Nothing here touches the queue,
+-- the anchor or the sound.
+--
+-- Drawn at its real size, or shrunk to fit w by h; preview.shrunk says how far.
+-- preview.onPulse(entry) runs as each one starts. Call preview:Refresh() after a
+-- setting has changed.
+--------------------------------------------------------------------------------
+function Pulse:CreatePreview(parent, w, h)
+    local preview = CreateFrame("Frame", nil, parent)
+    preview:SetSize(w, h)
+    preview:SetClipsChildren(true)
+    preview.shrunk = 1
+
+    local origin = CreateFrame("Frame", nil, preview)
+    -- Where the anchor is, for a row that grows away from it.
+    local spot = origin:CreateTexture(nil, "BACKGROUND")
+    spot:SetAllPoints()
+    spot:SetColorTexture(0.35, 0.72, 1.0, 0.20)
+
+    local playing, turn, wait = {}, 0, 0
+
+    local function Entries()
+        local list = CDP.PriorityList()
+        if #list == 0 then list[1] = STAND_IN end
+        return list, CDP.db.mode == "row" and math.min(CDP.db.maxIcons, #list) or 1
     end
+
+    -- Shrinks the whole group to fit and centres it.
+    local function Place(count)
+        local db      = CDP.db
+        local grow    = db.grow
+        local run     = (count - 1) * db.size * (1 + GAP_RATIO)
+        local upright = grow == "up" or grow == "down"
+        local words   = db.showName and db.fontSize + 8 or 0
+        local scale   = math.min(1, (w - 16) / (db.size + (upright and 0 or run)),
+                                    (h - 16) / (db.size + words + (upright and run or 0)))
+        preview.shrunk = scale
+        origin:SetScale(scale)
+        origin:SetSize(db.size, db.size)
+        origin:ClearAllPoints()
+        origin:SetPoint("CENTER",
+            grow == "right" and -run / 2 or grow == "left" and run / 2 or 0,
+            words / 2 + (grow == "up" and -run / 2 or grow == "down" and run / 2 or 0))
+        spot:SetShown(count > 1 and grow ~= "centered")
+        LayoutIcons(playing, origin)
+    end
+
+    local function Start()
+        local list, count = Entries()
+        -- One at a time, it goes through the first three, as a test pulse does.
+        turn = count == 1 and turn % math.min(3, #list) + 1 or 1
+        for i = 1, count do
+            local entry = list[turn + i - 1]
+            local ic = sample[i]
+            if not ic then
+                ic = BuildIcon(nil, origin)
+                sample[i] = ic
+            end
+            Begin(ic, { key = entry.key, name = entry.name, icon = CDP.EntryIcon(entry), priority = i })
+            playing[i] = ic
+        end
+        Place(count)
+        if preview.onPulse then preview.onPulse(list[turn]) end
+    end
+
+    preview:SetScript("OnUpdate", function(_, elapsed)
+        if #playing == 0 then
+            wait = wait - elapsed
+            if wait <= 0 then Start() end
+            return
+        end
+        for i = #playing, 1, -1 do
+            if Animate(playing[i], elapsed) then Park(table.remove(playing, i)) end
+        end
+        wait = math.max(0.4, CDP.db.gap)
+    end)
+
+    function preview:Refresh()
+        local _, count = Entries()
+        if #playing > 0 and #playing ~= count then
+            for i = #playing, 1, -1 do Park(table.remove(playing, i)) end
+            wait = 0
+        end
+        Place(count)
+    end
+    return preview
 end

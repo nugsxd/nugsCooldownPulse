@@ -2054,7 +2054,7 @@ SlashCmdList["NUGSCOOLDOWNPULSE"] = function(msg)
             db.soundMode = sub
             db.soundEnabled = true
             CDP.Print(sub == "per"
-                and "one cue per ability. Assign them in the Sounds pane; anything unassigned is silent."
+                and "one cue per ability. Pick them on the Abilities page; anything without one is silent."
                 or  "one cue for every pulse.")
         else
             CDP.Print("usage: /ncp sound on|off | one|per | file <path>")

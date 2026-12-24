@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.27.0
+
+- **A new settings window.** Redrawn from scratch, with a live preview of the pulse and the
+  action button glow beside the settings.
+- **Sounds and glows are in the ability list.** The Sounds and Glow tabs are gone: each
+  tracked ability has its sound, its glow and its switch on one line.
+- Sound and glow each have one setting: off, one for all, or per ability.
+- Deleting a profile asks first.
+- The position sliders stop at the edge of the screen.
+
 ## 0.26.2
 
 - **WoW Forever: abilities from all three of your talent trees are listed,** whichever one

@@ -44,7 +44,7 @@ local buttonsFor = {}
 
 --------------------------------------------------------------------------------
 
-local function EnsureOverlay(button)
+local function EnsureOverlay(button, parent)
     local o = overlays[button]
     if o then return o end
 
@@ -52,7 +52,7 @@ local function EnsureOverlay(button)
     -- means our frame inherits its visibility rules, and a button hidden by a bar
     -- addon's paging would take the glow with it in ways that are hard to reason
     -- about. Anchored instead, so it follows position without inheriting behaviour.
-    o = CreateFrame("Frame", nil, UIParent)
+    o = CreateFrame("Frame", nil, parent or UIParent)
     -- Above the bars, whoever drew them. A bar addon is free to put its buttons on
     -- any strata it likes, and a glow underneath one is a glow nobody sees.
     o:SetFrameStrata("HIGH")
@@ -89,9 +89,9 @@ end
 
 -- Puts the glow on one button. Everything about placement is read from the button,
 -- which is allowed - it is only writing to a secure frame that is restricted.
-local function GlowButton(button, hold, color)
+local function GlowButton(button, hold, color, parent)
     local db = CDP.db
-    local o = EnsureOverlay(button)
+    local o = EnsureOverlay(button, parent)
 
     local w, h = button:GetWidth(), button:GetHeight()
     if not w or w == 0 then return end          -- a button mid-layout tells us nothing
@@ -184,6 +184,13 @@ function Glow.Preview(entry)
     for _, b in ipairs(buttonsFor[entry.key] or {}) do
         if b.frame and b.frame:IsVisible() then GlowButton(b.frame, hold, color) end
     end
+end
+
+-- The same glow on a picture of a button in the settings window. A child of it here, so
+-- it goes when the window does.
+function Glow.Sample(frame, entry)
+    local color, hold = GlowStyle(entry)
+    if CDP.db.actionGlow and color then GlowButton(frame, hold, color, frame) end
 end
 
 function Glow.Test()
