@@ -49,18 +49,13 @@ it, for a second or so. No bars, no timers, no permanent screen furniture.
 | `/ncp resetall` | factory reset |
 | `/ncp priority` | order the icons when several land together |
 | `/ncp resetpriority` | clear that order |
-| `/ncp find <name>` | why an ability is or is not being tracked |
-| `/ncp diag` | what the client currently lets the addon see |
-| `/ncp debug` | log every pulse and every suppressed pulse |
 
 ## Known issues
 
 **Abilities that transform into a second ability can still miss a pulse.** Wake of
 Ashes becoming Hammer of Light is the example this was built against, and it works,
 but the family of abilities that behave this way is not fully mapped yet. If one of
-yours misbehaves, `/ncp find <name>` and `/ncp debug` will show whether the cast was
-recognised and whether a timer is counting - that is the information needed to fix
-it.
+yours misbehaves, say which one and it can be fixed.
 
 ## How tracking works
 
@@ -91,9 +86,6 @@ one.
 
 Pulses are suppressed for a few seconds after login, a zone change, or a talent swap
 so a fresh spellbook does not spam the screen.
-
-`/ncp diag` prints which of these the client is currently permitting - run it in
-combat on a target dummy, that is where the answers matter.
 
 ## Install
 

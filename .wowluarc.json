@@ -16,7 +16,7 @@
       "nugsCombatText", "nugsCombatTextDB",
       "nugsDeathNoteDB",
       "nugsNotTodayDB", "nugsNotTodayCharDB", "nugsNotTodayAnnounce",
-      "nugsBiSDB", "nugsBiSCharDB", "nugsBiSExportDB",
+      "nugsBiSDB", "nugsBiSCharDB",
       "nugsBossMapDB", "nugsBossMapCharDB", "nugsBossMapToggle", "nugsBossMapEdit",
       "nugsSuiteDB", "nugsSuiteRegistry",
       "CooldownPulseDB", "CooldownPulseCharDB",

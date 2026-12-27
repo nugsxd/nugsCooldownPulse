@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.0
+
+- **The ability list says why something is off.** Point at an ability the addon left off by
+  itself to see why, such as a cooldown shorter than your minimum.
+- **Fewer commands.** `find`, `why`, `diag` and `debug` are gone, now that the list tells you.
+- Fixed an error that could come up as a window closed under your mouse.
+
 ## 0.27.0
 
 - **A new settings window.** Redrawn from scratch, with a live preview of the pulse and the

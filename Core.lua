@@ -42,8 +42,6 @@ local TYPE_FLYOUT = (Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.
 -- "cannot know right now" and the numeric code paths stand down.
 --------------------------------------------------------------------------------
 local issecretvalue = _G.issecretvalue
-CDP.secretsExist = (issecretvalue ~= nil)
-
 local function Plain(v)
     if v == nil then return nil end
     if issecretvalue and issecretvalue(v) then return nil end
@@ -1178,9 +1176,8 @@ end
 -- are ours, so measuring and comparing them is always allowed.
 --
 -- This replaced a much larger machine of hidden Cooldown widgets, cast events,
--- duration objects, probes and watchdogs, which only ever existed because I
--- believed nothing about a cooldown was readable in combat. It was wrong, and
--- everything built on top of it inherited the mistake.
+-- duration objects and watchdogs, built on the belief that nothing about a cooldown
+-- was readable in combat.
 --------------------------------------------------------------------------------
 local SCAN_INTERVAL = 0.1
 local MIN_REAL      = 1.5   -- anything shorter was a global cooldown or noise
@@ -1195,41 +1192,24 @@ end
 CDP.EntryIcon = EntryIcon
 
 --------------------------------------------------------------------------------
--- Single funnel for every pulse, so /ncp debug can explain both what fired and
--- what was held back.
+-- Single funnel for every pulse, so every reason for holding one back is in one place.
 --------------------------------------------------------------------------------
 local function CanFire()
     local db = CDP.db
     if not db or not db.enabled then
-        CDP.holdReason = "addon disabled"
         return false
     end
     local quiet    = GetTime() < (CDP.quietUntil or 0)
     local combatOK = (not db.onlyInCombat) or InCombatLockdown()
     -- Flying, a vehicle, a pet battle. Held here rather than hidden later, so the
     -- ability is simply not announced: nothing queues up to go off on landing.
-    local hidden   = CDP.HideReason(db.hideWhen)
-    CDP.holdReason = (quiet and "quiet window") or ((not combatOK) and "out of combat")
-                     or (hidden and ("hidden while " .. hidden)) or nil
-    return (not quiet) and combatOK and not hidden
+    return (not quiet) and combatOK and not CDP.HideReason(db.hideWhen)
 end
 
-function CDP.FireEntry(entry, why)
+function CDP.FireEntry(entry)
     -- The selection can change while a cooldown is running, so it is confirmed at
     -- the moment the icon would appear rather than when tracking started.
-    if not CDP.IsEnabled(entry) then
-        if CDP.debug then CDP.Print("|cffff8080held|r " .. tostring(entry.name) .. " (not selected)") end
-        return
-    end
-    if not CanFire() then
-        if CDP.debug then
-            CDP.Print("|cffff8080held|r " .. tostring(entry.name) .. " (" .. (CDP.holdReason or "?") .. ")")
-        end
-        return
-    end
-    if CDP.debug then
-        CDP.Print("|cff80ff80pulse|r " .. tostring(entry.name) .. " (" .. why .. ")")
-    end
+    if not (CDP.IsEnabled(entry) and CanFire()) then return end
     CDP.Pulse:Add(entry)
     -- Same signal, second surface. Raised here rather than anywhere else so the
     -- on-screen pulse and the button glow cannot disagree about whether an ability
@@ -1331,7 +1311,7 @@ local function HandleEntry(entry, st, now)
             end
             if due and now >= due then
                 st.prefired = true
-                CDP.FireEntry(entry, "early")
+                CDP.FireEntry(entry)
             end
         end
 
@@ -1347,7 +1327,7 @@ local function HandleEntry(entry, st, now)
 
         local longest = math.max(elapsed, CDP.TrustedLength(entry) or 0)
         if elapsed >= MIN_REAL and longest >= db.minCooldown and not st.prefired then
-            CDP.FireEntry(entry, "ready")
+            CDP.FireEntry(entry)
         end
         st.startedAt, st.expires, st.prefired, st.partial = nil, nil, false, nil
     end
@@ -1374,40 +1354,10 @@ end
 -- one is not, and nothing here sets anything.
 --------------------------------------------------------------------------------
 
--- Only used to attribute buttons to whoever made them, for the report. A button is
--- included whether or not its name matches anything here.
-local BAR_OWNERS = {
-    { pattern = "^ActionButton",              owner = "Blizzard" },
-    { pattern = "^MultiBar",                  owner = "Blizzard" },
-    { pattern = "^OverrideActionBarButton",   owner = "Blizzard" },
-    { pattern = "^PetActionButton",           owner = "Blizzard (pet)" },
-    { pattern = "^StanceButton",              owner = "Blizzard (stance)" },
-    { pattern = "^BT4Button",                 owner = "Bartender4" },
-    { pattern = "^DominosActionButton",       owner = "Dominos" },
-    { pattern = "^ElvUI_Bar",                 owner = "ElvUI" },
-    { pattern = "^Ellesmere",                 owner = "EllesmereUI" },
-    -- EllesmereUI's action bars are named EABButton, not Ellesmere-anything. Found
-    -- by the fallback rule rather than guessed, which is the point of having one.
-    { pattern = "^EABButton",                 owner = "EllesmereUI" },
-    { pattern = "^NDui_",                     owner = "NDui" },
-    { pattern = "^SUFButton",                 owner = "SUF" },
-}
-
-local function OwnerOf(name)
-    if not name then return "unnamed" end
-    for _, entry in ipairs(BAR_OWNERS) do
-        if name:find(entry.pattern) then return entry.owner end
-    end
-    -- The name up to the first digit is a decent guess at an addon's prefix, and a
-    -- far better report than "unknown" when somebody is running a bar addon nobody
-    -- here has heard of.
-    return (name:match("^([%a_]+)") or name)
-end
-
 -- Every action button on screen, whoever owns it.
 --
 -- EnumerateFrames walks every frame the client has, which is thousands - fine for a
--- diagnostic and for a one-off scan when settings change, and not something to do on
+-- one-off scan when settings change, and not something to do on
 -- a timer.
 -- The fast path, and for most people the only one that ever runs.
 --
@@ -1446,8 +1396,7 @@ local function Take(found, frame)
     if type(frame) ~= "table" or not frame.GetAttribute then return end
     local slot = SlotOf(frame)
     if not slot then return end
-    local name = frame.GetName and frame:GetName() or nil
-    found[#found + 1] = { frame = frame, slot = slot, name = name, owner = OwnerOf(name) }
+    found[#found + 1] = { frame = frame, slot = slot }
 end
 
 -- Blizzard's own. They exist even when a bar addon has replaced them, hidden, so
@@ -1535,9 +1484,7 @@ function CDP.ScanActionButtonsAsync(onDone, force)
                 -- could mean anything. Blizzard's own are added by name at the end.
                 local slot = tonumber(getAttr(frame, "action"))
                 if slot and slot >= 1 and slot <= 180 then
-                    local name = frame.GetName and frame:GetName() or nil
-                    found[#found + 1] = { frame = frame, slot = slot, name = name,
-                                          owner = OwnerOf(name) }
+                    found[#found + 1] = { frame = frame, slot = slot }
                 end
             end
             frame = EnumerateFrames(frame)
@@ -1562,15 +1509,13 @@ end
 -- `spellSlots` and `itemSlots` are keyed the same way the watch list identifies
 -- things, so a matched ability is a single lookup. Items matter as much as spells
 -- here: a trinket on a bar is exactly the kind of cooldown this addon exists for.
-function CDP.ActionButtonReport(onDone, force)
+function CDP.ButtonsByAbility(onDone, force)
     CDP.ScanActionButtonsAsync(function(buttons)
-    local byOwner, withSpell, unreadable = {}, 0, 0
     local spellSlots, itemSlots = {}, {}
 
     -- Under the spell on the button and under the one it is a version of: the watch
     -- list holds base ids, and a talent swaps the id on the bar for its own.
     local function AddSpellSlot(id, b)
-        withSpell = withSpell + 1
         spellSlots[id] = spellSlots[id] or {}
         table.insert(spellSlots[id], b)
         local base = BaseSpellID(id)
@@ -1581,10 +1526,9 @@ function CDP.ActionButtonReport(onDone, force)
     end
 
     for _, b in ipairs(buttons) do
-        byOwner[b.owner] = (byOwner[b.owner] or 0) + 1
         local ok, actionType, id, subType = pcall(GetActionInfo, b.slot)
         if not ok then
-            unreadable = unreadable + 1
+            -- the game will not say what is on this one
         elseif actionType == "spell" and id then
             AddSpellSlot(id, b)
         elseif actionType == "macro" and subType == "spell" and id then
@@ -1593,7 +1537,6 @@ function CDP.ActionButtonReport(onDone, force)
         elseif actionType == "item" and id then
             -- Trinkets and potions. Exactly the kind of cooldown this addon is for,
             -- so they are matched the same way rather than treated as an oddity.
-            withSpell = withSpell + 1
             itemSlots[id] = itemSlots[id] or {}
             table.insert(itemSlots[id], b)
         elseif actionType == "macro" and id then
@@ -1605,145 +1548,8 @@ function CDP.ActionButtonReport(onDone, force)
         end
     end
 
-    onDone(buttons, byOwner, withSpell, unreadable, spellSlots, itemSlots)
+    onDone(spellSlots, itemSlots)
     end, force)
-end
---------------------------------------------------------------------------------
--- Diagnostics
---------------------------------------------------------------------------------
-
--- Reports what the client is actually letting us see. Worth running in combat on a
--- target dummy, since several of the answers change there.
-function CDP.Diagnostics()
-    local yes = function(v) return v and "|cff80ff80yes|r" or "|cffff8080no|r" end
-
-    CDP.Print("diagnostics (v" .. CDP.version .. ")")
-    print("  secret values present: " .. yes(CDP.secretsExist)
-        .. "   in combat: " .. yes(InCombatLockdown()))
-
-    local sample = CDP.watch[1]
-    if sample then
-        local active, onGCD, expires = ReadState(sample)
-        print("  isActive readable: " .. yes(active ~= nil)
-            .. "   |cff888888(the signal everything runs on)|r")
-        print("  exact end times readable right now: " .. yes(expires ~= nil)
-            .. (expires and "" or " |cff888888(expected in combat)|r"))
-    else
-        print("  |cffff8080nothing is being tracked|r")
-    end
-
-    local running = 0
-    for _, st in pairs(CDP.state) do
-        if st.on then running = running + 1 end
-    end
-    print(string.format("  watching %d abilities, %d on cooldown right now",
-        #CDP.watch, running))
-
-    -- Lengths are what the early notice rides on, so an unlearned ability is worth
-    -- knowing about.
-    local unknown = {}
-    for _, entry in ipairs(CDP.watch) do
-        if not CDP.TrustedLength(entry) then unknown[#unknown + 1] = entry.name end
-    end
-    print(string.format("  cooldown lengths learned: %d of %d", #CDP.watch - #unknown, #CDP.watch))
-    if #unknown > 0 then
-        print("  |cffff8080not yet timed:|r " .. table.concat(unknown, ", "))
-        print("  |cff888888they pulse on time; the early notice starts after one run|r")
-    end
-
-    -- Groundwork for glowing the real action button when a cooldown comes back.
-    -- Nothing uses this yet; it reports whether the buttons can be FOUND, which is
-    -- the question that decides whether the feature is straightforward or fiddly.
-    -- Plenty of people replace their bars entirely, and a version of this that only
-    -- works on Blizzard's own is not worth shipping.
-    -- Arrives a moment later than the rest, because the frame walk is spread over
-    -- several frames rather than done in one go. Said out loud so the gap does not
-    -- read as nothing having happened.
-    print("  |cff888888scanning action bars...|r")
-    CDP.ActionButtonReport(function(buttons, byOwner, withSpell, unreadable,
-                                    spellSlots, itemSlots)
-    print(string.format("  action buttons found: %d", #buttons))
-    if #buttons > 0 then
-        local parts = {}
-        for owner, n in pairs(byOwner) do parts[#parts + 1] = owner .. " " .. n end
-        table.sort(parts)
-        print("    " .. table.concat(parts, ", "))
-        print(string.format("    %d hold a spell%s", withSpell,
-            unreadable > 0 and (", " .. unreadable .. " unreadable") or ""))
-
-        -- The half that actually matters: can a WATCHED ability be matched to a
-        -- button? Everything else is academic if the answer is no.
-        local matched, missing = {}, {}
-        for _, entry in ipairs(CDP.watch) do
-            local pool = (entry.kind == "item") and itemSlots or spellSlots
-            if entry.id and pool[entry.id] then
-                matched[#matched + 1] = entry.name
-            elseif entry.id then
-                missing[#missing + 1] = entry.name
-            end
-        end
-        print(string.format("    %d of %d watched abilities are on a bar",
-            #matched, #matched + #missing))
-        if #missing > 0 then
-            print("    |cff888888not on a bar: " .. table.concat(missing, ", ") .. "|r")
-        end
-    else
-        print("    |cffff8080none - the scan found nothing carrying an action attribute|r")
-    end
-    end)
-end
-
--- Answers "why is this pulsing / why is this not pulsing" for one ability.
-function CDP.Explain(text)
-    text = (text or ""):lower()
-    if text == "" then
-        CDP.Print("usage: /ncp find <part of an ability name>")
-        return
-    end
-
-    local hits = 0
-    for _, entry in ipairs(CDP.catalog) do
-        if entry.name:lower():find(text, 1, true) then
-            hits = hits + 1
-            local store    = (entry.kind == "item") and CDP.char.items or CDP.char.spells
-            local explicit = store[entry.id]
-            local how      = (explicit == nil) and "auto" or (explicit and "you ticked it" or "you unticked it")
-
-            CDP.Print(string.format("%s |cff888888(id %d)|r", entry.name, entry.id))
-            print(string.format("   tracked: %s |cff888888(%s)|r   min setting: %ds",
-                CDP.IsEnabled(entry) and "|cff80ff80yes|r" or "|cffff8080no|r",
-                how, CDP.db.minCooldown))
-
-            -- Both numbers on purpose: where they disagree the client is wrong, and
-            -- that disagreement is usually the bug being chased.
-            local learned = CDP.TrustedLength(entry)
-            print(string.format("   cooldown: %s timed by this addon, %s claimed by the client",
-                learned and (learned .. "s") or "|cffff8080not yet timed|r",
-                entry.baseCD and (math.floor(entry.baseCD + 0.5) .. "s") or "nothing"))
-
-            local active, onGCD, expires = ReadState(entry)
-            if active == nil then
-                print("   state: |cffff8080unreadable|r")
-            else
-                print(string.format("   state: %s%s%s",
-                    active and "cooldown running" or "ready",
-                    onGCD and " |cff888888(global cooldown)|r" or "",
-                    expires and " |cff888888(end time visible)|r" or ""))
-            end
-
-            if entry.kind == "spell" then
-                local override = OverrideID(entry.id)
-                if override ~= entry.id then
-                    print(string.format("   currently transformed into: %s |cff888888(id %d)|r",
-                        tostring(SpellInfo(override)), override))
-                end
-            end
-        end
-    end
-
-    if hits == 0 then
-        CDP.Print("nothing in the spellbook matches \"" .. text .. "\".")
-    end
 end
 
 --------------------------------------------------------------------------------
@@ -1899,11 +1705,8 @@ local function Usage()
     print("  |cffffd479/ncp on|off|r - enable or disable pulses")
     print("  |cffffd479/ncp unlock|lock|r - move the icon anchor")
     print("  |cffffd479/ncp test|r - show a test pulse")
-    print("  |cffffd479/ncp debug|r - log every pulse and every suppressed pulse")
     print("  |cffffd479/ncp glow on|off|r - glow the real action button when a cooldown returns")
     print("  |cffffd479/ncp glow|r - fire it on everything now, to see it")
-    print("  |cffffd479/ncp diag|r - report what the client lets the addon see")
-    print("  |cffffd479/ncp find <name>|r - why an ability is or is not being tracked")
     print("  |cffffd479/ncp priority|r - order the icons when several land together")
     print("  |cffffd479/ncp size <16-160>|r, |cffffd479/ncp alpha <0-1>|r")
     print("  |cffffd479/ncp hold <0-5>|r - seconds the icon stays at full alpha")
@@ -1940,9 +1743,6 @@ SlashCmdList["NUGSCOOLDOWNPULSE"] = function(msg)
     elseif cmd == "test" then
         CDP.Pulse:Test()
 
-    elseif cmd == "diag" then
-        CDP.Diagnostics()
-
     -- `/ncp glow` fires the glow on every watched ability at once, so it can be
     -- positioned and coloured without waiting for a real cooldown. `on`/`off` exist
     -- because the settings tab does not, and reaching into the saved variables by
@@ -1959,25 +1759,12 @@ SlashCmdList["NUGSCOOLDOWNPULSE"] = function(msg)
             CDP.Glow.Test()
         end
 
-    elseif cmd == "find" or cmd == "why" then
-        CDP.Explain(rest)
-
     elseif cmd == "priority" then
         CDP.TogglePriority()
 
     elseif cmd == "resetpriority" then
         CDP.ResetPriority()
         CDP.Print("pulse priority cleared.")
-
-    elseif cmd == "debug" then
-        CDP.debug = not CDP.debug
-        CDP.Print("debug " .. (CDP.debug and "on - every pulse and every hold-back is logged."
-                                        or "off."))
-        if CDP.debug then
-            CDP.Print(string.format("watching %d of %d entries, in combat: %s, quiet for %.1fs",
-                #CDP.watch, #CDP.catalog, tostring(InCombatLockdown() and true or false),
-                math.max(0, (CDP.quietUntil or 0) - GetTime())))
-        end
 
     elseif cmd == "size" then
         local n = tonumber(rest)

@@ -127,7 +127,7 @@ end
 -- answers all of them, so a second call is cheap - and a flag here was what turned
 -- one dropped callback into a permanently empty map.
 function Glow.Rebuild(force, onDone)
-    CDP.ActionButtonReport(function(_, _, _, _, spellSlots, itemSlots)
+    CDP.ButtonsByAbility(function(spellSlots, itemSlots)
         wipe(buttonsFor)
         for _, entry in ipairs(CDP.watch or {}) do
             local pool = (entry.kind == "item") and itemSlots or spellSlots

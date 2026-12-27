@@ -349,6 +349,16 @@ local function FillRow(row, entry)
     elseif CDP.Length(entry) then
         note = Seconds(CDP.Length(entry))
     end
+    -- Off without anybody having switched it off: say which rule did it.
+    if not on and entry.kind == "spell" and CDP.char.spells[entry.id] == nil then
+        local length = CDP.Length(entry)
+        if not entry.core and not CDP.db.includeGeneral then
+            row.why = "Off by itself: general, racial and profession abilities are only tracked when you switch them on, here or all together on the Behaviour page."
+        elseif length and length < CDP.db.minCooldown then
+            row.why = "Off by itself: its cooldown is shorter than your minimum of " .. Seconds(CDP.db.minCooldown)
+                      .. ". The minimum is on the Behaviour page."
+        end
+    end
     row:Set({ title = entry.name, icon = entry.icon or 134400, note = note, on = on, dim = not on })
     row.note:ClearAllPoints()
     row.note:SetPoint("RIGHT", -TIME_X, 0)

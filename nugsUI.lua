@@ -145,18 +145,28 @@ local function Tween(owner, key, to, seconds, apply)
 end
 Kit.Tween = Tween
 
+-- Listed first, then walked: apply() can start or stop others. Hiding a window from it
+-- fires OnLeave on the button under the mouse, which starts one of its own, and a table
+-- may not gain an entry while pairs() is going through it.
+local slots = {}
 driver:SetScript("OnUpdate", function(self, elapsed)
-    local busy = false
-    for slot, m in pairs(moving) do
-        m.t = m.t + (elapsed or 0)
-        local p = min(1, m.t / m.len)
-        local eased = 1 - (1 - p) ^ 3          -- quick off the mark, gentle to stop
-        local v = m.from + (m.to - m.from) * eased
-        if p >= 1 then v = m.to; moving[slot] = nil else busy = true end
-        m.owner[m.key] = v
-        m.apply(v)
+    local n = 0
+    for slot in pairs(moving) do n = n + 1; slots[n] = slot end
+    for i = 1, n do
+        local slot = slots[i]
+        local m = moving[slot]
+        slots[i] = nil
+        if m then
+            m.t = m.t + (elapsed or 0)
+            local p = min(1, m.t / m.len)
+            local eased = 1 - (1 - p) ^ 3          -- quick off the mark, gentle to stop
+            local v = m.from + (m.to - m.from) * eased
+            if p >= 1 then v = m.to; moving[slot] = nil end
+            m.owner[m.key] = v
+            m.apply(v)
+        end
     end
-    if not busy and not next(moving) then self:Hide() end
+    if not next(moving) then self:Hide() end
 end)
 
 local function Mix(a, b, t)
@@ -1835,7 +1845,7 @@ function Kit.Popup(o)
     local head = CreateFrame("Frame", nil, f)
     head:SetPoint("TOPLEFT"); head:SetPoint("TOPRIGHT")
     head:SetHeight(o.subtitle and 58 or 46)
-    ns.InstallMove(f, { label = "this window", handle = head })
+    ns.InstallMove(f, { handle = head })
     f.title = Text(head, o.title or "", 15)
     f.title:SetPoint("TOPLEFT", 18, -16)
     f.sub = Text(head, o.subtitle or "", 11, C.sub)
@@ -1868,7 +1878,7 @@ function Kit.MoveBar(o)
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
     f:EnableMouse(true)
-    ns.InstallMove(f, { label = "the move bar" })
+    ns.InstallMove(f)
     Shadow(f, 22, 0.6, 10)
     Panel(f, 10, C.window, C.rim)
     local badge = Glyph(f, "move", 18, C.accent)
@@ -2051,7 +2061,7 @@ function Kit.Window(o)
     head:SetPoint("TOPLEFT"); head:SetPoint("TOPRIGHT")
     head:SetHeight(HEAD_H - 8)
     head:SetFrameLevel(rail:GetFrameLevel() + 2)
-    ns.InstallMove(f, { label = "the settings window", handle = head })
+    ns.InstallMove(f, { handle = head })
 
     local glow = head:CreateTexture(nil, "BACKGROUND")
     glow:SetTexture(SHEET)
